@@ -102,6 +102,13 @@ ticket badge — ad-hoc `n` sessions and sessions for tickets that dropped off t
 deck remembers that aren't running. With the cursor on one: `Enter` switches to it (brings
 it in, or resumes it), **`x` closes it** (its transcript persists; an ad-hoc one also drops off
 the deck, running or stopped), **`R` renames it**, `H` moves it to another account.
+
+`x` works on a ticket or project row too. It closes that row's session and nothing else:
+the ticket keeps its Linear status, stays on the deck, and shows `↻` so `Enter` resumes the
+same conversation. A session that is mid-turn asks for `y` first. **`X`** clears out the
+sessions you've left behind: after one `y`, it closes every ticket and project session in
+this deck that has sat idle for an hour or more. It skips any session whose answer you
+haven't read yet (`◉`), any that is out of usage or being moved, and ad-hoc sessions.
 | quit | `q` (standalone) — **under the `deck` launcher `q` is disabled** so it can't orphan the deck; leave herdr with `Ctrl+b q` (detach, keeps sessions running), or `Ctrl+c` as a hard exit |
 
 **Icons / badges:**

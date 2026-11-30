@@ -337,6 +337,7 @@ type Model struct {
 	handoffCursor int                    // index into handoffCands
 	handoffLabel  string                 // what to call that session on screen
 	conflict      *conflict              // non-nil = a launch is held back because another deck runs the ticket
+	closing       *closePrompt           // non-nil = a close waits on y
 	fleet         fleet.Snapshot         // the last poll: every session, on every account, in every workspace
 	ledger        map[string]ledger.Entry
 	settings      settings
@@ -1207,6 +1208,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.conflict != nil {
 			return m.updateConflict(msg)
 		}
+		if m.closing != nil {
+			return m.updateClosing(msg)
+		}
 		if m.openHintSpec != nil {
 			return m.updateOpenHint(msg)
 		}
@@ -1345,14 +1349,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Open an ad-hoc Claude session not tied to any ticket.
 			return m.openNewPrompt()
 		case "x":
-			// Close the highlighted "other session" (transcript persists), or
-			// forget a stopped one.
+			// Close the highlighted session (transcript persists), or forget a
+			// stopped ad-hoc one.
 			if s, ok := m.selectedSession(); ok {
 				if !s.Live() {
 					return m.forgetSession(s)
 				}
 				return m.closeSession(s)
 			}
+			if is, ok := m.selected(); ok {
+				return m.closeKeyed(is.Identifier)
+			}
+		case "X":
+			return m.closeStale(time.Now())
 		case "t":
 			// Triage the highlighted ticket in the background: start its session
 			// (unfocused) if needed and submit /triage, staying on the deck. On an
@@ -4167,6 +4176,9 @@ func truncANSI(s string, width int) string {
 
 // helpLine is the key hints for the highlighted row, or the open menu's choices.
 func (m Model) helpLine() string {
+	if m.closing != nil {
+		return m.closingLine()
+	}
 	if m.statusMenu {
 		if p, ok := m.selectedProject(); ok {
 			name := truncCols(p.Name, 30)

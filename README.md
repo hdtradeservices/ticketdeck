@@ -79,7 +79,8 @@ ticketdeck --demo --dump        # plain-text grouped list
 | accounts: usage, sessions, pin new sessions to one, auto-move on/off | `A` |
 | bring in the sessions still running in older per-account decks | `M` |
 | open an ad-hoc (non-ticket) session — name it, pick its account with `Tab` | `n` |
-| rename an ad-hoc session · close it (an ad-hoc one also drops off the deck) | `R` · `x` |
+| rename an ad-hoc session (`R`) · close the highlighted session (`x`): a ticket or project stays on the deck, resumable with `⏎`, and Linear is untouched; an ad-hoc one drops off | `R` · `x` |
+| close every ticket and project session idle for an hour or more (asks first) | `X` |
 | jump to the next / previous session waiting on you (unfolds what hides it) | `]` · `[` |
 | fold/unfold a priority section, the **Projects** section, or one project's tickets | `Space` · `←`/`→` |
 | every key · refresh · quit | `?` · `r` · `q` |

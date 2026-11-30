@@ -461,7 +461,8 @@ func TestStatusChangeCanceledAndNoWriter(t *testing.T) {
 type recBackend struct {
 	fakeBackend
 	closed       string
-	sent         string // "name:text"
+	closedAll    []string // every CloseSession, in order
+	sent         string   // "name:text"
 	closedByName string
 	triaged      string // ticket key
 	moves        []Move
@@ -501,6 +502,7 @@ func (r *recBackend) Triage(t session.Ticket, cwd string) (string, error) {
 
 func (r *recBackend) CloseSession(ref session.SessionRef) (string, error) {
 	r.closed = ref.Name
+	r.closedAll = append(r.closedAll, ref.Name)
 	return "", nil
 }
 

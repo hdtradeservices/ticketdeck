@@ -524,3 +524,45 @@ func TestLoadCountsEverySessionAndRecentLaunches(t *testing.T) {
 		t.Errorf("support counted %d of matt's launches", n)
 	}
 }
+
+// herdr 0.9.5 drops a pane's name when the program in it is replaced, as when
+// claude is quit and started again by hand in the same tab, and lists the
+// program under `agent` instead. The process still says which session it is.
+// Read as a session called "claude", the real one looked absent, and ⏎ opened
+// it a second time on another account from an older copy of its transcript.
+func TestAnUnnamedPaneIsKnownByItsProcess(t *testing.T) {
+	a := setup(t, "matt", "m4")
+	own := "/h/.config/herdr/herdr.sock"
+	key := "proj-heart-and-sole"
+	world{
+		agents: map[string][]herd.Agent{"": {{Name: "claude", Label: "claude", Unnamed: true, AgentStatus: "working", PaneID: "w1:pG", TabID: "w1:tG"}}},
+		procs: map[string][]session.Proc{a.dir("m4"): {{
+			PID: 7, SessionID: session.DeterministicID(key), ConfigDir: a.dir("m4"),
+			Status: "busy", HerdrSocket: own, HerdrPane: "w1:pG",
+		}}},
+	}.install(t)
+
+	snap := Poll(input(a, key))
+	s := best(t, snap, key)
+	if !s.Live || !s.Home || !s.Unnamed || s.Account != "m4" || s.PaneID != "w1:pG" {
+		t.Errorf("%s = %+v, want live at home on m4, flagged unnamed", key, s)
+	}
+	for _, x := range snap.Sessions {
+		if x.Key == "claude" {
+			t.Errorf("the pane also reads as a session called claude: %+v", x)
+		}
+	}
+}
+
+// An unnamed pane whose process is none of the deck's keeps herdr's label, as
+// on herdr 0.9.0, where that label is the only name there is.
+func TestAnUnnamedPaneOfNoKnownSessionKeepsItsLabel(t *testing.T) {
+	a := setup(t, "matt")
+	world{
+		agents: map[string][]herd.Agent{"": {{Name: "ZEN-9", Label: "ZEN-9", Unnamed: true, AgentStatus: "idle", PaneID: "w1:p2"}}},
+	}.install(t)
+	s := best(t, Poll(input(a, "ZEN-9")), "ZEN-9")
+	if s.Unnamed || !s.Home {
+		t.Errorf("ZEN-9 = %+v, want it read by its label and not flagged", s)
+	}
+}

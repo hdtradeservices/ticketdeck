@@ -84,6 +84,11 @@ type Agent struct {
 	// Socket is the server that listed the agent: "" for this process's own
 	// workspace, else another herdr server's socket. Set by ListAt.
 	Socket string `json:"-"`
+	// Unnamed: herdr listed no name, so Name is the `agent` field. On herdr
+	// 0.9.0 that is the label the pane reported; on 0.9.5 it is the program
+	// ("claude"), and herdr drops the name whenever the program in a pane is
+	// replaced — claude quit and started again by hand in the same pane.
+	Unnamed bool `json:"-"`
 }
 
 // SessionID is the Claude session herdr says the pane runs, "" when it doesn't
@@ -166,6 +171,7 @@ func parseAgents(b []byte) ([]Agent, error) {
 	for i := range resp.Result.Agents {
 		if resp.Result.Agents[i].Name == "" {
 			resp.Result.Agents[i].Name = resp.Result.Agents[i].Label
+			resp.Result.Agents[i].Unnamed = true
 		}
 		resp.Result.Agents[i].Name = foldAgentName(resp.Result.Agents[i].Name)
 	}
@@ -443,6 +449,15 @@ func Rename(socket, current, name, tabID, label string) error {
 		if out, err := cmdAt(socket, "tab", "rename", tabID, truncLabel(label)).CombinedOutput(); err != nil {
 			return fmt.Errorf("tab rename: %w: %s", err, strings.TrimSpace(string(out)))
 		}
+	}
+	return nil
+}
+
+// Claim names the agent in a pane that herdr lists without one, so every
+// name-addressed call (focus, close, prompt) reaches it again.
+func Claim(socket, paneID, name string) error {
+	if out, err := cmdAt(socket, "agent", "rename", paneID, agentRef(name)).CombinedOutput(); err != nil {
+		return fmt.Errorf("agent rename %s: %w: %s", paneID, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

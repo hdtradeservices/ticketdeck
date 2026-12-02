@@ -64,6 +64,9 @@ type Session struct {
 	// Home: it runs in this deck's own workspace, so the deck can focus,
 	// close, prompt and move it directly.
 	Home bool
+	// Unnamed: herdr lists its pane without a name, and Key came from the
+	// process running there. The deck names the pane again (see reclaim).
+	Unnamed bool
 	// Socket and Workspace locate a live session's herdr server: "" for this
 	// deck's own, else another server's socket and the deck it belonged to.
 	Socket    string
@@ -223,8 +226,24 @@ func Poll(in Input) Snapshot {
 			if !l.own {
 				sock = filepath.Clean(l.ws.Socket)
 			}
+			key, unnamed := a.Name, false
+			if a.Unnamed {
+				// The process in the pane says which session it is; without this
+				// the deck reads the pane as a session called "claude" and opens
+				// the real one a second time, elsewhere.
+				p, ok := byPane[paneKey{sock, a.PaneID}]
+				if !ok && a.SessionID() != "" {
+					p, ok = byID[a.SessionID()]
+				}
+				if ok {
+					if k := keyForID(p.SessionID, in.Keys, in.Ledger); k != "" {
+						key, unnamed = k, true
+					}
+				}
+			}
 			s := Session{
-				Key:     a.Name,
+				Key:     key,
+				Unnamed: unnamed,
 				Live:    true,
 				Home:    l.own,
 				PaneID:  a.PaneID,

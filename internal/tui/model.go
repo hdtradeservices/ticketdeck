@@ -352,6 +352,7 @@ type Model struct {
 	adoptQueue    map[string]bool           // sessions in other decks to bring in once their turn ends
 	pendingSend   map[string]string         // moved sessions held at a startup prompt: what to send once it's answered
 	launching     map[string]bool           // sessions whose launch is still running
+	claimed       map[string]bool           // unnamed panes already named again, by pane id (reclaim.go)
 	finishedAt    map[string]time.Time      // when each session last finished a turn, as the deck saw it
 	seenAt        map[string]time.Time      // when each session was last on screen
 	rawStatus     map[string]session.Status // each session's status as herdr reported it last poll
@@ -1003,6 +1004,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.regroup()
 			m.restoreCursor(prevID, prevRef, prevIdx)
 			m.ensureVisible()
+			cmds = append(cmds, m.reclaim()...)
 			cmds = append(cmds, m.carryOn(now)...)
 			cmds = append(cmds, m.adoptQueued()...)
 			cmds = append(cmds, m.sendPending()...)
@@ -1036,6 +1038,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.closeIdleFinished(now))
 		}
 		return m, tea.Batch(cmds...)
+
+	case claimDoneMsg:
+		if msg.err != nil {
+			debugLog.Printf("name %s again as %s: %v", msg.pane, msg.key, msg.err)
+		} else {
+			debugLog.Printf("named %s again as %s: herdr had dropped its name", msg.pane, msg.key)
+			return m.pollOnEvent()
+		}
 
 	case sessionsMsg:
 		if msg.err != nil {

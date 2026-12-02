@@ -588,3 +588,20 @@ func TestAtLeast(t *testing.T) {
 		}
 	}
 }
+
+// herdr 0.9.5 sends `name` again, and `agent` is the program. A pane whose
+// program was replaced has no name; it must be marked, not trusted as named.
+func TestParseAgentsMarksAPaneWithoutAName(t *testing.T) {
+	agents, err := parseAgents([]byte(`{"result":{"agents":[
+	  {"name":"proj-abc","agent":"claude","pane_id":"w1:p3"},
+	  {"agent":"claude","pane_id":"w1:pG"}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agents[0].Unnamed || agents[0].Name != "proj-abc" {
+		t.Errorf("named pane = %+v", agents[0])
+	}
+	if !agents[1].Unnamed || agents[1].Name != "claude" {
+		t.Errorf("unnamed pane = %+v, want Name=claude, Unnamed", agents[1])
+	}
+}

@@ -27,6 +27,7 @@ import (
 	"github.com/hdtradeservices/ticketdeck/internal/herd"
 	"github.com/hdtradeservices/ticketdeck/internal/ledger"
 	"github.com/hdtradeservices/ticketdeck/internal/linear"
+	"github.com/hdtradeservices/ticketdeck/internal/memuse"
 	"github.com/hdtradeservices/ticketdeck/internal/quota"
 	"github.com/hdtradeservices/ticketdeck/internal/route"
 	"github.com/hdtradeservices/ticketdeck/internal/session"
@@ -3321,6 +3322,11 @@ func (m Model) titleMeta() string {
 	meta := "  assigned · open only"
 	if s, e := m.window(); s > 0 || e < len(m.rows) {
 		meta += "  ↕ more" // there is off-screen content
+	}
+	if !m.demo {
+		if mc, ok := memuse.RecentMachine(); ok && mc.Tight() {
+			meta += "  ⚠ " + memuse.Human(mc.Available) + " memory free · ticketdeck close-idle"
+		}
 	}
 	return meta
 }

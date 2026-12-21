@@ -319,6 +319,21 @@ deck would show — which account runs it, which deck's workspace holds it, its
 status and what it last did — without opening the deck. `rdeck --status` prints
 it for a remote box.
 
+Each live session's line in `ticketdeck sessions`, and the deck's status line
+for its row, shows what it costs in memory: claude plus every MCP server under
+it, counted as PSS so shared pages aren't double-counted. A summary line gives
+the total and what the machine has left. The deck's title warns when the box is
+tight: under 10% available, or swap three-quarters full with under 25%
+available. Linux only; elsewhere nothing is shown.
+
+`ticketdeck close-idle` lists the live sessions idle at least two hours
+(`--idle 30m` to change it), biggest first, with what closing each would free.
+Add `--yes` to close them. Their conversations stay on disk, and ⏎ on the row
+resumes one. A session that is working, waiting on a prompt, out of usage, or
+still running subagents or background tasks never qualifies, and neither does
+one whose reply nobody has read yet unless you pass `--your-turn`. Over ssh:
+`ssh zentail-workbench ~/.local/bin/ticketdeck close-idle`.
+
 `ticketdeck doctor` runs the deck's self-check and prints every result: each
 account's session registry against `claude agents --json`, whether live
 sessions' transcripts are where the deck looks and still parse, whether the
@@ -393,6 +408,7 @@ ticketdeck --demo --preview        # one styled frame, then exit
 ticketdeck --root <dir>            # override where new sessions launch
 ticketdeck --account <name>        # make ~/.claude-<name> this deck's own account (see "Multiple Claude subscriptions")
 ticketdeck sessions                # every account's headroom and every session, without the deck
+ticketdeck close-idle [--idle 2h] [--yes]   # list (or close) long-idle sessions to free memory
 TICKETDECK_AUTO_MOVE=off ticketdeck   # never move a session on its own
 TICKETDECK_CONTINUE_PROMPT='…'        # what a session moved off a spent account is told
 ```

@@ -26,7 +26,14 @@ type world struct {
 
 func (w world) install(t *testing.T) {
 	t.Helper()
-	pl, pp, po, pr := listAgents, peers, ownSocket, registry
+	pl, pp, po, pr, pm := listAgents, peers, ownSocket, registry, memOf
+	memOf = func(pids []int) map[int]int64 {
+		out := map[int]int64{}
+		for _, p := range pids {
+			out[p] = int64(p) << 20 // a pid's tree "uses" pid MB
+		}
+		return out
+	}
 	listAgents = func(sock string) ([]herd.Agent, error) {
 		if err := w.errs[sock]; err != nil {
 			return nil, err
@@ -40,7 +47,7 @@ func (w world) install(t *testing.T) {
 	peers = func() []herd.Workspace { return w.peers }
 	ownSocket = func() string { return "/h/.config/herdr/herdr.sock" }
 	registry = func(dir string) []session.Proc { return w.procs[dir] }
-	t.Cleanup(func() { listAgents, peers, ownSocket, registry = pl, pp, po, pr })
+	t.Cleanup(func() { listAgents, peers, ownSocket, registry, memOf = pl, pp, po, pr, pm })
 }
 
 type accts struct {
@@ -188,6 +195,9 @@ func TestTheRegistryNamesAPanesAccount(t *testing.T) {
 	}
 	if s.Status != session.NeedsInput || s.WaitingFor != "permission" {
 		t.Errorf("status = %v (%q): Claude's own 'waiting' outranks herdr's idle", s.Status, s.WaitingFor)
+	}
+	if s.Mem != 42<<20 {
+		t.Errorf("mem = %d, want the reading for pid 42's tree", s.Mem)
 	}
 }
 

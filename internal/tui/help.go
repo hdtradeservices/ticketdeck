@@ -11,6 +11,7 @@ import (
 	"github.com/hdtradeservices/ticketdeck/internal/fleet"
 	"github.com/hdtradeservices/ticketdeck/internal/ledger"
 	"github.com/hdtradeservices/ticketdeck/internal/linear"
+	"github.com/hdtradeservices/ticketdeck/internal/memuse"
 	"github.com/hdtradeservices/ticketdeck/internal/route"
 	"github.com/hdtradeservices/ticketdeck/internal/session"
 )
@@ -123,6 +124,9 @@ func (m Model) describe(s fleet.Session) string {
 		} else {
 			parts = append(parts, dimStyle.Render(txt))
 		}
+	}
+	if s.Live && s.Mem > 0 {
+		parts = append(parts, dimStyle.Render("mem "+memuse.Human(s.Mem)))
 	}
 	if b := s.Activity.Burn; s.Live && b >= 0.01 {
 		txt := dollars(b) + " in 5h"

@@ -14,6 +14,7 @@ import (
 	"github.com/hdtradeservices/ticketdeck/internal/fleet"
 	"github.com/hdtradeservices/ticketdeck/internal/herd"
 	"github.com/hdtradeservices/ticketdeck/internal/ledger"
+	"github.com/hdtradeservices/ticketdeck/internal/memuse"
 	"github.com/hdtradeservices/ticketdeck/internal/quota"
 	"github.com/hdtradeservices/ticketdeck/internal/route"
 	"github.com/hdtradeservices/ticketdeck/internal/session"
@@ -90,7 +91,7 @@ func runSessions(w io.Writer) error {
 	})
 	fmt.Fprintln(w)
 	tw = tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "SESSION\tACCOUNT\tWHERE\tSTATUS\tLAST WROTE\tDOING")
+	fmt.Fprintln(tw, "SESSION\tACCOUNT\tWHERE\tSTATUS\tMEM\tLAST WROTE\tDOING")
 	for _, s := range sessions {
 		where := "this deck"
 		switch {
@@ -115,15 +116,42 @@ func runSessions(w io.Writer) error {
 		if e := s.Activity.Tail.Err; e != nil {
 			doing = strings.TrimSpace(strings.SplitN(e.Text, "\n", 2)[0])
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", name, s.Account, where, statusWord(s.Status), last, doing)
+		mem := "—"
+		if s.Mem > 0 {
+			mem = memuse.Human(s.Mem)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name, s.Account, where, statusWord(s.Status), mem, last, doing)
 	}
 	if err := tw.Flush(); err != nil {
 		return err
+	}
+	if line := memSummary(snap); line != "" {
+		fmt.Fprintf(w, "\n%s\n", line)
 	}
 	if snap.OwnErr != nil && herd.Alive(herd.OwnSocket()) {
 		fmt.Fprintf(w, "\n(this shell's herdr workspace didn't answer: %v)\n", snap.OwnErr)
 	}
 	return nil
+}
+
+// memSummary is one line on what the live sessions cost the machine and how
+// much the machine has left, with a pointer to close-idle when it is tight.
+// "" where memory can't be read.
+func memSummary(snap fleet.Snapshot) string {
+	m, ok := memuse.ReadMachine()
+	if !ok {
+		return ""
+	}
+	total, n := snap.LiveMem()
+	line := fmt.Sprintf("memory: %d live sessions use %s · machine has %s of %s available",
+		n, memuse.Human(total), memuse.Human(m.Available), memuse.Human(m.Total))
+	if m.SwapTotal > 0 {
+		line += fmt.Sprintf(" · swap %s of %s used", memuse.Human(m.SwapUsed()), memuse.Human(m.SwapTotal))
+	}
+	if m.Tight() {
+		line += "\nmemory is tight: `ticketdeck close-idle` lists the idle sessions it would close"
+	}
+	return line
 }
 
 func statusWord(s session.Status) string {

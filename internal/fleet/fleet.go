@@ -33,6 +33,7 @@ import (
 	"github.com/hdtradeservices/ticketdeck/internal/herd"
 	"github.com/hdtradeservices/ticketdeck/internal/ledger"
 	"github.com/hdtradeservices/ticketdeck/internal/linear"
+	"github.com/hdtradeservices/ticketdeck/internal/memuse"
 	"github.com/hdtradeservices/ticketdeck/internal/session"
 )
 
@@ -87,6 +88,9 @@ type Session struct {
 	Prompting  bool
 	Activity   session.Activity
 	LastActive time.Time // when it last wrote to its transcript
+	// Mem is what a live session's process tree (claude and the MCP servers
+	// under it) costs the machine, in bytes. 0 when unknown.
+	Mem int64
 }
 
 // Snapshot is one poll's result.
@@ -116,6 +120,7 @@ var (
 	agentsOf   = session.Agents
 	activityOf = session.ActivityOf
 	activityAt = session.ActivityAt
+	memOf      = memuse.Shared.Trees
 )
 
 var ticketKeyRE = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
@@ -393,8 +398,33 @@ func Poll(in Input) Snapshot {
 			snap.Sessions = append(snap.Sessions, s)
 		}
 	}
+	var pids []int
+	for _, s := range snap.Sessions {
+		if s.Live && s.PID > 0 {
+			pids = append(pids, s.PID)
+		}
+	}
+	if mem := memOf(pids); len(mem) > 0 {
+		for i := range snap.Sessions {
+			if s := &snap.Sessions[i]; s.Live {
+				s.Mem = mem[s.PID]
+			}
+		}
+	}
 	sort.SliceStable(snap.Sessions, func(i, j int) bool { return snap.Sessions[i].Key < snap.Sessions[j].Key })
 	return snap
+}
+
+// LiveMem is the memory every live session on this machine uses, and how many
+// of them it could read.
+func (s Snapshot) LiveMem() (total int64, n int) {
+	for _, x := range s.Sessions {
+		if x.Live && x.Mem > 0 {
+			total += x.Mem
+			n++
+		}
+	}
+	return total, n
 }
 
 // notTheirs reports an error a transcript ends on that says nothing about the

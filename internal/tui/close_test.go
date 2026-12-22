@@ -71,15 +71,21 @@ func TestXAsksBeforeClosingAWorkingSession(t *testing.T) {
 	}
 }
 
-func TestShiftXClosesOnlySessionsIdleAnHour(t *testing.T) {
+func TestShiftXClosesOnlySessionsLeftUntouched(t *testing.T) {
 	m, rec := threeAccounts(t)
 	now := time.Now()
 	peer := idleFor("ZEN-1", session.Idle, now.Add(-5*time.Hour))
 	peer.Home, peer.Socket = false, "/tmp/other.sock"
+	seen := idleFor("ZEN-7", session.Idle, now.Add(-50*time.Hour))
+	seen.Seen = now.Add(-time.Hour)
+	onScreen := idleFor("ZEN-6", session.Idle, now.Add(-50*time.Hour))
+	onScreen.Focused = true
 	m, _ = poll(t, m,
-		idleFor("ZEN-9", session.Idle, now.Add(-2*time.Hour)),   // stale
-		idleFor("ZEN-5", session.Idle, now.Add(-3*time.Hour)),   // stale, older
-		idleFor("ZEN-2", session.Unread, now.Add(-3*time.Hour)), // an answer you haven't read
+		seen, onScreen, // no turn in days, but looked at
+		idleFor("OLD-1", session.Unread, now.Add(-30*time.Hour)),  // off the list, unread for over a day
+		idleFor("ZEN-9", session.Idle, now.Add(-150*time.Minute)), // stale
+		idleFor("ZEN-5", session.Idle, now.Add(-3*time.Hour)),     // stale, older
+		idleFor("ZEN-2", session.Unread, now.Add(-3*time.Hour)),   // an answer you haven't read
 		peer, // another deck's
 	)
 	next, cmd := m.Update(runes("X"))
@@ -87,12 +93,12 @@ func TestShiftXClosesOnlySessionsIdleAnHour(t *testing.T) {
 	if m.closing == nil || cmd != nil {
 		t.Fatal("X should ask before closing anything")
 	}
-	if got := m.helpLine(); !strings.Contains(got, "2 idle") {
-		t.Errorf("prompt = %q, want it to count 2", got)
+	if got := m.helpLine(); !strings.Contains(got, "3 untouched") {
+		t.Errorf("prompt = %q, want it to count 3", got)
 	}
 	_, cmd = m.Update(runes("y"))
 	drainCmd(cmd)
-	if want := []string{"ZEN-5", "ZEN-9"}; !slices.Equal(rec.closedAll, want) {
+	if want := []string{"OLD-1", "ZEN-5", "ZEN-9"}; !slices.Equal(rec.closedAll, want) {
 		t.Fatalf("closed %v, want %v (oldest idle first)", rec.closedAll, want)
 	}
 }
@@ -103,9 +109,9 @@ func TestShiftXWithNothingStaleSaysSo(t *testing.T) {
 	next, _ := m.Update(runes("X"))
 	m = next.(Model)
 	if m.closing != nil || len(rec.closedAll) != 0 {
-		t.Fatal("nothing is idle an hour, so nothing to ask")
+		t.Fatal("nothing is stale, so nothing to ask")
 	}
-	if !strings.Contains(m.notice, "no session has been idle") {
+	if !strings.Contains(m.notice, "no session has gone untouched") {
 		t.Errorf("notice = %q", m.notice)
 	}
 }

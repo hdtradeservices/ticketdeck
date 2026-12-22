@@ -460,19 +460,20 @@ func TestStatusChangeCanceledAndNoWriter(t *testing.T) {
 
 type recBackend struct {
 	fakeBackend
-	closed       string
-	closedAll    []string // every CloseSession, in order
-	sent         string   // "name:text"
-	closedByName string
-	triaged      string // ticket key
-	moves        []Move
-	moveErr      error    // what Move returns
-	keys         []string // "name:keys"
-	prompts      int
-	promptErr    error
-	limitMenu    bool // what LimitMenu reads off every screen
-	waitOffered  bool // whether every screen's limit menu offers to wait
-	waited       []string
+	closed        string
+	closedAll     []string // every CloseSession, in order
+	sent          string   // "name:text"
+	closedByName  string
+	closedByNames []string
+	triaged       string // ticket key
+	moves         []Move
+	moveErr       error    // what Move returns
+	keys          []string // "name:keys"
+	prompts       int
+	promptErr     error
+	limitMenu     bool // what LimitMenu reads off every screen
+	waitOffered   bool // whether every screen's limit menu offers to wait
+	waited        []string
 }
 
 func (r *recBackend) LimitMenu(string) bool { return r.limitMenu }
@@ -520,6 +521,7 @@ func (r *recBackend) Prompt(name, text string) (string, error) {
 
 func (r *recBackend) CloseByName(name string) (string, error) {
 	r.closedByName = name
+	r.closedByNames = append(r.closedByNames, name)
 	return "", nil
 }
 

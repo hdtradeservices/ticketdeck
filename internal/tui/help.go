@@ -193,7 +193,7 @@ var helpText = []struct{ key, what string }{
 	{"n", "new ad-hoc session — name it, pick its account with tab"},
 	{"R", "rename an ad-hoc session (Other sessions rows)"},
 	{"x", "close the session — a ticket or project stays on the deck, resumable with ⏎; an ad-hoc one drops off"},
-	{"X", "close every ticket and project session idle for an hour or more (asks first)"},
+	{"X", "close every session untouched for 2h, 24h if unread (asks first)"},
 	{"C", "compact the session's conversation now, with an optional focus (it must be idle)"},
 	{"] [", "jump to the next / previous session waiting on you"},
 	{"", "Badges"},

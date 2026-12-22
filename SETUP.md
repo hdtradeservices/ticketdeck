@@ -95,6 +95,7 @@ tickets instead.
 | **jump to what needs you** | `]` / `[` — the next or previous session waiting on you: a question or permission prompt, a turn nobody has read, a usage limit, an API error. Unfolds whatever hides it. The title bar counts them (`◆ 3 need you`). |
 | **every key** | `?` |
 | refresh | `r` — a manual refresh. Session badges also refresh on their own every few seconds, and the instant the deck regains focus, so you don't have to. |
+| quit | `q` (standalone) — **under the `deck` launcher `q` is disabled** so it can't orphan the deck; leave herdr with `Ctrl+b q` (detach, keeps sessions running), or `Ctrl+c` as a hard exit |
 
 An **"Other sessions"** section at the bottom lists live Claude sessions not shown as a
 ticket badge — ad-hoc `n` sessions and sessions for tickets that dropped off the list
@@ -106,10 +107,14 @@ the deck, running or stopped), **`R` renames it**, `H` moves it to another accou
 `x` works on a ticket or project row too. It closes that row's session and nothing else:
 the ticket keeps its Linear status, stays on the deck, and shows `↻` so `Enter` resumes the
 same conversation. A session that is mid-turn asks for `y` first. **`X`** clears out the
-sessions you've left behind: after one `y`, it closes every ticket and project session in
-this deck that has sat idle for an hour or more. It skips any session whose answer you
-haven't read yet (`◉`), any that is out of usage or being moved, and ad-hoc sessions.
-| quit | `q` (standalone) — **under the `deck` launcher `q` is disabled** so it can't orphan the deck; leave herdr with `Ctrl+b q` (detach, keeps sessions running), or `Ctrl+c` as a hard exit |
+sessions you've left behind: after one `y`, it closes every session in this deck, ad-hoc
+ones included, with no new turn and no visit from you for 2 hours. One whose answer you
+haven't read (`◉`) gets 24 hours. It skips any that is on screen, working, running
+background tasks, asking something, out of usage or being moved.
+
+A session whose ticket or project is finished closes by itself, wherever it was moved from.
+Finished while the deck is watching, it closes after 10 idle minutes; found finished later
+(the ticket has left the list, or the deck was restarted), after 2 hours untouched.
 
 **Icons / badges:**
 
@@ -333,12 +338,12 @@ the total and what the machine has left. The deck's title warns when the box is
 tight: under 10% available, or swap three-quarters full with under 25%
 available. Linux only; elsewhere nothing is shown.
 
-`ticketdeck close-idle` lists the live sessions idle at least two hours
-(`--idle 30m` to change it), biggest first, with what closing each would free.
+`ticketdeck close-idle` lists the live sessions nobody has touched for two hours
+(`--idle 72h` to change it), biggest first, with what closing each would free.
 Add `--yes` to close them. Their conversations stay on disk, and ⏎ on the row
 resumes one. A session that is working, waiting on a prompt, out of usage, or
-still running subagents or background tasks never qualifies, and neither does
-one whose reply nobody has read yet unless you pass `--your-turn`. Over ssh:
+still running subagents or background tasks never qualifies. One whose reply
+nobody has read yet waits 24 hours unless you pass `--your-turn`. Over ssh:
 `ssh zentail-workbench ~/.local/bin/ticketdeck close-idle`.
 
 `ticketdeck doctor` runs the deck's self-check and prints every result: each

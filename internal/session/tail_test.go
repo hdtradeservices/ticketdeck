@@ -342,3 +342,14 @@ func TestAgentsReadsTheDocumentedListing(t *testing.T) {
 		t.Errorf("proc = %+v", p)
 	}
 }
+
+// Claude Code keeps writing undated records to a session nobody is using.
+func TestLastTurnIgnoresBookkeeping(t *testing.T) {
+	cfg := t.TempDir()
+	p := filepath.Join(cfg, "projects", "-repos", "s.jsonl")
+	writeLines(t, p, replyLine, `{"type":"mode","mode":"default"}`, `{"type":"permission-mode"}`, userTitle)
+	want := time.Date(2026, 10, 21, 14, 0, 0, 0, time.UTC)
+	if got := TailOf(cfg, "s").LastTurn(); !got.Equal(want) {
+		t.Errorf("last turn = %v, want %v", got, want)
+	}
+}

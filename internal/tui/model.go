@@ -293,6 +293,7 @@ type Model struct {
 	sessions      map[string]session.Status   // ticket key → session status
 	statusSince   map[string]time.Time        // ticket key → when its current status was first seen
 	closeOnIdle   map[string]bool             // tickets that went Done off-deck, their session to close once idle
+	strayChecked  map[string]time.Time        // when each off-list ticket was last looked up (finished.go)
 	owners        map[string]account.Owner    // ticket key → which subscription runs its session
 	ownerCol      int                         // width of the account column (0 = one account, nothing to label)
 	otherSessions []session.SessionRef        // live sessions not tied to a visible ticket
@@ -395,7 +396,7 @@ type demoFleeter interface {
 }
 
 func New(f Fetcher, root string, dry bool, backend Backend) Model {
-	m := Model{fetch: f, root: root, dry: dry, backend: backend, loading: true, inView: true, sessions: map[string]session.Status{}, statusSince: map[string]time.Time{}, closeOnIdle: map[string]bool{}, owners: map[string]account.Owner{}, collapsed: map[string]bool{}, projExpanded: map[string]bool{}, underHerdr: os.Getenv("HERDR_PANE_ID") != "", comments: map[string][]linear.Comment{}, commentsErr: map[string]error{}, commentsBusy: map[string]bool{}}
+	m := Model{fetch: f, root: root, dry: dry, backend: backend, loading: true, inView: true, sessions: map[string]session.Status{}, statusSince: map[string]time.Time{}, closeOnIdle: map[string]bool{}, strayChecked: map[string]time.Time{}, owners: map[string]account.Owner{}, collapsed: map[string]bool{}, projExpanded: map[string]bool{}, underHerdr: os.Getenv("HERDR_PANE_ID") != "", comments: map[string][]linear.Comment{}, commentsErr: map[string]error{}, commentsBusy: map[string]bool{}}
 	m.moving, m.telling, m.parked, m.adoptQueue = map[string]bool{}, map[string]bool{}, map[string]time.Time{}, map[string]bool{}
 	m.stepDone, m.stuckNoted, m.heldNoted, m.waited = map[string]time.Time{}, map[string]bool{}, map[string]string{}, map[string]string{}
 	m.socket = herd.OwnSocket()
@@ -605,6 +606,7 @@ func (m *Model) markSeen(snap *fleet.Snapshot, statuses map[string]session.Statu
 		raw[s.Key] = s.Status
 		if s.Focused {
 			m.seenAt[s.Key] = now
+			m.recordSeen(*s, now)
 		}
 		// herdr says "done" from the moment a turn finishes until something
 		// focuses the session through its API, so a new finished turn is the
@@ -631,6 +633,28 @@ func (m *Model) markSeen(snap *fleet.Snapshot, statuses map[string]session.Statu
 			}
 		}
 	}
+}
+
+// seenEvery is how precisely the ledger keeps the last time a session was on
+// screen. Every write rewrites a file all decks share.
+const seenEvery = 5 * time.Minute
+
+// recordSeen remembers across restarts that a session was on screen.
+func (m *Model) recordSeen(s fleet.Session, now time.Time) {
+	if m.demo || s.ID == "" || now.Sub(m.ledger[s.ID].Seen) < seenEvery {
+		return
+	}
+	err := ledger.Update(s.ID, func(e *ledger.Entry) {
+		e.Seen = now
+		if e.Key == "" {
+			e.Key, e.Kind, e.Account, e.ConfigDir, e.Cwd = s.Key, s.Kind, s.Account, s.ConfigDir, s.Cwd
+		}
+	})
+	if err != nil {
+		debugLog.Printf("remember %s was on screen: %v", s.Key, err)
+		return
+	}
+	m.ledger = ledger.Load()
 }
 
 // derive turns a poll into what the rows render: each key's status as this
@@ -935,7 +959,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		prev := m.allIssues
 		m.rebuild(msg.issues)
 		m.queueFinishedCloses(prev, msg.issues)
-		return m, m.refreshStatuses()
+		return m, tea.Batch(m.refreshStatuses(), m.closeFinishedStrays(m.lastSync))
 
 	case projectsMsg:
 		if msg.err != nil {

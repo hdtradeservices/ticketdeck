@@ -87,7 +87,8 @@ type Session struct {
 	// would answer it, so it has to be dismissed before anything is sent.
 	Prompting  bool
 	Activity   session.Activity
-	LastActive time.Time // when it last wrote to its transcript
+	LastActive time.Time // a live session's last turn; a stopped one's last transcript write
+	Seen       time.Time // when it was last on screen, from the ledger; zero when unknown
 	// Mem is what a live session's process tree (claude and the MCP servers
 	// under it) costs the machine, in bytes. 0 when unknown.
 	Mem int64
@@ -364,9 +365,13 @@ func Poll(in Input) Snapshot {
 		s.Kind = kindOf(s.Key, s.ID, in.Ledger)
 		if s.ID != "" {
 			liveIDs[s.ID] = true
+			s.Seen = in.Ledger[s.ID].Seen
 			if f, ok := disk[s.ConfigDir][s.ID]; ok {
 				s.LastActive = f.mod
 				s.Activity = activityAt(f.path, s.ProcStart)
+				if t := s.Activity.Tail.LastTurn(); !t.IsZero() {
+					s.LastActive = t
+				}
 			} else {
 				s.Activity = activityOf(s.ConfigDir, s.ID, in.Cwd, s.ProcStart)
 			}
@@ -413,6 +418,45 @@ func Poll(in Input) Snapshot {
 	}
 	sort.SliceStable(snap.Sessions, func(i, j int) bool { return snap.Sessions[i].Key < snap.Sessions[j].Key })
 	return snap
+}
+
+// A session left alone this long is one to offer closing. An answer nobody has
+// read gets longer, since closing its session takes its ◉ off the deck.
+const (
+	IdleAfter       = 2 * time.Hour
+	UnreadIdleAfter = 24 * time.Hour
+)
+
+// LastTouched is the last sign anyone used the session: its last turn, the last
+// time it was on screen, or its start.
+func (s Session) LastTouched() time.Time {
+	last := s.LastActive
+	for _, t := range []time.Time{s.Seen, s.ProcStart} {
+		if t.After(last) {
+			last = t
+		}
+	}
+	return last
+}
+
+// LeftIdle reports whether a live session can be closed without losing work and
+// has gone untouched long enough: read when its last reply was seen, unread
+// when it wasn't. One that is on screen, mid-turn, asking something, out of
+// usage or running background work never qualifies.
+func (s Session) LeftIdle(read, unread time.Duration, now time.Time) bool {
+	if !s.Live || s.PaneID == "" || s.Prompting || s.Focused || s.Activity.InFlight.Any() {
+		return false
+	}
+	after := read
+	switch s.Status {
+	case session.Idle:
+	case session.Unread:
+		after = unread
+	default:
+		return false
+	}
+	last := s.LastTouched()
+	return !last.IsZero() && now.Sub(last) >= after
 }
 
 // LiveMem is the memory every live session on this machine uses, and how many

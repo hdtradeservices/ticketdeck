@@ -14,19 +14,19 @@ import (
 	"github.com/hdtradeservices/ticketdeck/internal/herd"
 	"github.com/hdtradeservices/ticketdeck/internal/ledger"
 	"github.com/hdtradeservices/ticketdeck/internal/memuse"
-	"github.com/hdtradeservices/ticketdeck/internal/session"
 )
 
 // closeIdleUsage is `ticketdeck close-idle -h`.
 const closeIdleUsage = `usage: ticketdeck close-idle [--idle 2h] [--your-turn] [--yes]
 
-Lists the live sessions that have sat idle at least --idle, biggest first, with
-the memory each would free. With --yes it closes them. A closed session's
+Lists the live sessions nobody has touched for at least --idle, biggest first,
+with the memory each would free. Untouched means no new turn, and not opened in
+the deck. With --yes it closes them. A closed session's
 conversation stays on disk: ⏎ on its row in the deck resumes it.
 
 A session never qualifies while it is working, waiting on a prompt, out of
 usage, or has subagents or background tasks still running. "Your turn" sessions
-(a finished reply nobody has read yet) are left alone unless --your-turn.
+(a finished reply nobody has read yet) wait 24h unless --your-turn.
 `
 
 // runCloseIdle implements `ticketdeck close-idle`.
@@ -34,8 +34,8 @@ func runCloseIdle(w io.Writer, args []string) error {
 	fs := flag.NewFlagSet("close-idle", flag.ContinueOnError)
 	fs.SetOutput(w)
 	fs.Usage = func() { fmt.Fprint(w, closeIdleUsage) }
-	idle := fs.Duration("idle", 2*time.Hour, "how long a session must have been idle")
-	yourTurn := fs.Bool("your-turn", false, "also close finished sessions nobody has read yet")
+	idle := fs.Duration("idle", fleet.IdleAfter, "how long a session must have gone untouched")
+	yourTurn := fs.Bool("your-turn", false, "hold unread sessions to --idle too, not 24h")
 	yes := fs.Bool("yes", false, "close them; without it, only list them")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -55,7 +55,7 @@ func runCloseIdle(w io.Writer, args []string) error {
 	})
 	pick := idleToClose(snap.Sessions, *idle, *yourTurn, now)
 	if len(pick) == 0 {
-		fmt.Fprintf(w, "no session has been idle %s or longer\n", *idle)
+		fmt.Fprintf(w, "no session has gone untouched for %s or longer\n", *idle)
 		if line := memSummary(snap); line != "" {
 			fmt.Fprintln(w, line)
 		}
@@ -71,7 +71,7 @@ func runCloseIdle(w io.Writer, args []string) error {
 			mem = memuse.Human(s.Mem)
 		}
 		freed += s.Mem
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", s.Key, s.Account, statusWord(s.Status), now.Sub(s.LastActive).Round(time.Minute), mem)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", s.Key, s.Account, statusWord(s.Status), now.Sub(s.LastTouched()).Round(time.Minute), mem)
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -97,23 +97,19 @@ func runCloseIdle(w io.Writer, args []string) error {
 	return nil
 }
 
-// idleToClose picks the live sessions it is safe to close for their memory:
-// idle at least `idle` by their transcript, nothing in flight, no dialog on
-// screen, and a pane to close. Biggest first.
+// idleToClose picks the live sessions it is safe to close for their memory,
+// biggest first. An unread one waits at least fleet.UnreadIdleAfter unless
+// yourTurn.
 func idleToClose(all []fleet.Session, idle time.Duration, yourTurn bool, now time.Time) []fleet.Session {
+	unread := idle
+	if !yourTurn {
+		unread = max(idle, fleet.UnreadIdleAfter)
+	}
 	var out []fleet.Session
 	for _, s := range all {
-		switch {
-		case !s.Live || s.PaneID == "" || s.Prompting:
-			continue
-		case s.Status != session.Idle && !(yourTurn && s.Status == session.Unread):
-			continue
-		case s.Activity.InFlight.Any():
-			continue
-		case s.LastActive.IsZero() || now.Sub(s.LastActive) < idle:
-			continue
+		if s.LeftIdle(idle, unread, now) {
+			out = append(out, s)
 		}
-		out = append(out, s)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Mem > out[j].Mem })
 	return out

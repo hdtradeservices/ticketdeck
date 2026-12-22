@@ -41,7 +41,9 @@ type Entry struct {
 	Cwd       string    `json:"cwd,omitempty"`
 	Started   time.Time `json:"started,omitzero"`
 	Updated   time.Time `json:"updated"`
-	Moves     []Move    `json:"moves,omitempty"`
+	// Seen is when the session was last on screen, to within a few minutes.
+	Seen  time.Time `json:"seen,omitzero"`
+	Moves []Move    `json:"moves,omitempty"`
 	// Handled is the id of the last API error the deck is done with, so one
 	// rate limit is acted on once — across deck restarts too.
 	Handled string `json:"handled,omitempty"`

@@ -310,6 +310,9 @@ func (m Model) projectKey(msg tea.KeyMsg, p linear.Project) (tea.Model, tea.Cmd,
 	case "H":
 		next, cmd := m.openHandoffFor(p.Key(), truncCols(p.Name, 40))
 		return next, cmd, true
+	case "x":
+		next, cmd := m.closeKeyed(p.Key())
+		return next, cmd, true
 	case "s":
 		if m.projWriter == nil {
 			m.notice = "project status changes need a live Linear connection"

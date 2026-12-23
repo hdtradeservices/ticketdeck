@@ -154,12 +154,20 @@ for p in d.get("result", {}).get("panes", []):
 }
 
 if [ "\$RESTART" = 1 ] && server_running; then
+  old_pid="\$(server_pid)"
   if [ -n "\$SESSION" ]; then
     herdr session stop "\$SESSION" >/dev/null 2>&1 || true
   else
     herdr server stop >/dev/null 2>&1 || true
   fi
-  sleep 1
+  # A stopping server answers "running" until its last pane closes: 10s with a full
+  # deck (2026-12-23). Starting before it exits leaves no server at all.
+  old_server_up() { if [ -n "\$old_pid" ]; then kill -0 "\$old_pid" 2>/dev/null; else server_running; fi; }
+  for _ in \$(seq 1 120); do old_server_up || break; sleep 0.5; done
+  if old_server_up; then
+    echo "rdeck: the old session server\${old_pid:+ (pid \$old_pid)} is still stopping after 60s. Rerun rdeck once it exits." >&2
+    exit 1
+  fi
 fi
 
 if ! server_running && [ "\$MODE" != status ]; then

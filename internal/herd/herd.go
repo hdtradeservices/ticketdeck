@@ -92,6 +92,10 @@ type Agent struct {
 	Unnamed bool `json:"-"`
 }
 
+// Stopped reports whether herdr says outright that the agent's turn is over.
+// "unknown" doesn't, though statusOf shows it as idle.
+func (a Agent) Stopped() bool { return a.AgentStatus == "idle" || a.AgentStatus == "done" }
+
 // SessionID is the Claude session herdr says the pane runs, "" when it doesn't
 // know.
 func (a Agent) SessionID() string {
@@ -416,7 +420,7 @@ func CloseIfIdle(ref session.SessionRef) (bool, error) {
 		if id := a.SessionID(); id != "" && ref.SessionID != "" && id != ref.SessionID {
 			return false, nil
 		}
-		if st := statusOf(a); a.Focused || (st != session.Idle && st != session.Unread) {
+		if a.Focused || !a.Stopped() {
 			return false, nil
 		}
 		out, err := closePane(ref.Socket, ref.Ref, false)

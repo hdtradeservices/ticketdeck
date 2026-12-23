@@ -619,6 +619,7 @@ case "$1 $2" in
     {"name":"zen-2","pane_id":"w1:p2","agent_status":"working","focused":'$f2'},
     {"name":"zen-3","pane_id":"w1:p3","agent_status":"idle","agent_session":{"value":"s3"}},
     {"name":"zen-4","pane_id":"w1:p4","agent_status":"unknown"},
+    {"name":"zen-6","pane_id":"w1:p6","agent_status":"done"},
     {"name":"zen-5","pane_id":"w1:p5","agent_status":"idle","focused":true},
     {"name":"deck","pane_id":"w1:p9","agent_status":"unknown"}]}}' ;;
 "pane list")
@@ -632,7 +633,7 @@ esac
 func TestCloseIfIdleClosesAndGivesFocusBack(t *testing.T) {
 	log := fakeHerdrScript(t, closeScript)
 	var wg sync.WaitGroup
-	for _, ref := range []session.SessionRef{{Ref: "w1:p3", SessionID: "s3"}, {Ref: "w1:p4"}} {
+	for _, ref := range []session.SessionRef{{Ref: "w1:p3", SessionID: "s3"}, {Ref: "w1:p6"}} {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -651,7 +652,7 @@ func TestCloseIfIdleClosesAndGivesFocusBack(t *testing.T) {
 func TestCloseIfIdleLeavesASessionInUse(t *testing.T) {
 	log := fakeHerdrScript(t, closeScript)
 	for _, ref := range []session.SessionRef{
-		{Ref: "w1:p2"}, {Ref: "w1:p5"}, // working; on screen
+		{Ref: "w1:p2"}, {Ref: "w1:p5"}, {Ref: "w1:p4"}, // working; on screen; unknown
 		{Ref: "w1:p3", SessionID: "other"}, // the pane runs something else now
 		{Ref: "w1:p7"}, {},                 // gone
 	} {

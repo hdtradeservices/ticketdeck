@@ -2,7 +2,10 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -123,13 +126,30 @@ func TestASessionOnScreenIsRemembered(t *testing.T) {
 	}
 }
 
-func TestALiveSessionStaysInTheLedger(t *testing.T) {
+func TestLiveSessionsStayInTheLedger(t *testing.T) {
 	m, _ := threeAccounts(t)
-	s := idleFor("notes", session.Idle, time.Now().Add(-20*24*time.Hour))
-	s.Kind = ledger.Scratch
-	m.ledger = map[string]ledger.Entry{s.ID: {SessionID: s.ID, Key: "notes", Updated: time.Now().Add(-20 * 24 * time.Hour)}}
-	poll(t, m, s)
-	if e, ok := ledger.Load()[s.ID]; !ok || time.Since(e.Updated) > time.Minute {
-		t.Fatalf("entry = %+v, %v; want it renewed", e, ok)
+	old := time.Now().Add(-40 * 24 * time.Hour) // past the ledger's 30 days
+	entries := map[string]ledger.Entry{}
+	var ss []fleet.Session
+	for _, k := range []string{"notes", "blog"} {
+		s := idleFor(k, session.Idle, old)
+		s.Kind = ledger.Scratch
+		ss = append(ss, s)
+		entries[s.ID] = ledger.Entry{SessionID: s.ID, Key: k, Kind: ledger.Scratch, Updated: old}
+	}
+	b, err := json.Marshal(map[string]any{"sessions": entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(ledger.Path()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ledger.Path(), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.ledger = ledger.Load()
+	poll(t, m, ss...)
+	if got := ledger.Load(); len(got) != 2 {
+		t.Fatalf("ledger = %+v, want both running sessions kept", got)
 	}
 }

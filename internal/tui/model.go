@@ -597,13 +597,13 @@ const maxResumableOthers = 8
 // session finished a turn and when it was last on screen, and a finished turn
 // that has been on screen since is plain idle.
 func (m *Model) markSeen(snap *fleet.Snapshot, statuses map[string]session.Status, others []session.SessionRef, now time.Time) {
+	m.keepLive(snap.Sessions, now)
 	raw := map[string]session.Status{}
 	for i := range snap.Sessions {
 		s := &snap.Sessions[i]
 		if !s.Live || !s.Home {
 			continue
 		}
-		m.keepLive(*s, now)
 		raw[s.Key] = s.Status
 		if s.Focused {
 			m.seenAt[s.Key] = now
@@ -644,15 +644,24 @@ const seenEvery = 5 * time.Minute
 // after which the ledger drops an untouched one.
 const keepLiveEvery = 7 * 24 * time.Hour
 
-// keepLive stops the ledger forgetting an ad-hoc session that still runs: its
-// entry is all that says the deck started it.
-func (m *Model) keepLive(s fleet.Session, now time.Time) {
-	e, known := m.ledger[s.ID]
-	if m.demo || !known || now.Sub(e.Updated) < keepLiveEvery {
+// keepLive stops the ledger forgetting sessions that still run: an ad-hoc one's
+// entry is all that says the deck started it. It runs before anything else in a
+// poll writes the ledger, since any write prunes.
+func (m *Model) keepLive(ss []fleet.Session, now time.Time) {
+	if m.demo {
 		return
 	}
-	if err := ledger.Update(s.ID, func(*ledger.Entry) {}); err != nil {
-		debugLog.Printf("keep %s in the ledger: %v", s.Key, err)
+	var ids []string
+	for _, s := range ss {
+		if e, known := m.ledger[s.ID]; known && s.Live && now.Sub(e.Updated) >= keepLiveEvery {
+			ids = append(ids, s.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	if err := ledger.Renew(ids); err != nil {
+		debugLog.Printf("keep %d running sessions in the ledger: %v", len(ids), err)
 		return
 	}
 	m.ledger = ledger.Load()

@@ -85,7 +85,10 @@ type Session struct {
 	// Prompting: a dialog of its own is on screen — a permission prompt, a
 	// question, or Claude's what-now menu after a usage limit. Typing into it
 	// would answer it, so it has to be dismissed before anything is sent.
-	Prompting  bool
+	Prompting bool
+	// Unsure: herdr can't tell what the pane is doing, and Status only assumes
+	// idle.
+	Unsure     bool
 	Activity   session.Activity
 	LastActive time.Time // a live session's last turn; a stopped one's last transcript write
 	Seen       time.Time // when it was last on screen, from the ledger; zero when unknown
@@ -259,18 +262,13 @@ func Poll(in Input) Snapshot {
 				Status:  herd.StatusOf(a),
 			}
 			s.Prompting = s.Status == session.NeedsInput
+			s.Unsure = s.Status == session.Idle && !a.Stopped() && !a.Focused
 			if !l.own {
 				s.Socket, s.Workspace = l.ws.Socket, l.ws.Name()
 			}
 			p, ok := byPane[paneKey{sock, a.PaneID}]
 			if !ok && a.SessionID() != "" {
 				p, ok = byID[a.SessionID()]
-			}
-			if !ok && a.SessionID() == "" {
-				// No hook, and no pane in the process's environment (macOS): the
-				// name still says which session it is.
-				p, ok = byID[idForKey(a.Name, ledgerByKey)]
-				ok = ok && p.HerdrPane == ""
 			}
 			if ok {
 				seenProc[p.PID] = true
@@ -451,7 +449,7 @@ func (s Session) LastTouched() time.Time {
 // usage or running background work never qualifies. Nor does one whose process
 // is unknown: its background commands can't be counted then.
 func (s Session) LeftIdle(read, unread time.Duration, now time.Time) bool {
-	if !s.Live || s.PaneID == "" || s.Prompting || s.Focused || s.ProcStart.IsZero() || s.Activity.InFlight.Any() {
+	if !s.Live || s.PaneID == "" || s.Prompting || s.Unsure || s.Focused || s.ProcStart.IsZero() || s.Activity.InFlight.Any() {
 		return false
 	}
 	after := read

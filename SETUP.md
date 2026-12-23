@@ -111,7 +111,8 @@ sessions you've left behind: after one `y`, it closes every session in this deck
 ones included, with no new turn and no visit from you for 2 hours. One whose answer you
 haven't read (`◉`) gets 24 hours. It skips any that is on screen, working, running
 background tasks, asking something, out of usage or being moved, and looks again right
-before each close. The conversation of a ticket no longer on your list loses its row, but
+before each close. One it can't read, such as an account without herdr's Claude hook
+outside Linux, is left for you to close with `x`. The conversation of a ticket no longer on your list loses its row, but
 stays on disk for `claude --resume`.
 
 A session whose ticket or project is finished closes by itself, wherever it was moved from.

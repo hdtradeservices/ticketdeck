@@ -206,6 +206,26 @@ func Update(id string, fn func(*Entry)) error {
 	})
 }
 
+// Renew marks entries as still wanted, all in one write: a write prunes what has
+// aged out, so renewing them one by one would drop the rest.
+func Renew(ids []string) error {
+	p := Path()
+	if p == "" {
+		return errors.New("ledger: no home directory")
+	}
+	return withLock(p, func() error {
+		all := Load()
+		for _, id := range ids {
+			if e, ok := all[id]; ok {
+				e.Updated = now()
+				all[id] = e
+			}
+		}
+		prune(all, now())
+		return write(p, all)
+	})
+}
+
 // now is overridable in tests.
 var now = time.Now
 

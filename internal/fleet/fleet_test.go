@@ -577,20 +577,24 @@ func TestAnUnnamedPaneOfNoKnownSessionKeepsItsLabel(t *testing.T) {
 	}
 }
 
-// Without herdr's hook or a pane id in the process's environment (macOS), the
-// agent's name still ties the pane to its process, start time included.
-func TestAPaneFindsItsProcessByName(t *testing.T) {
+// What the deck can't be sure is idle, it doesn't offer to close.
+func TestLeftIdleSkipsWhatItCannotRead(t *testing.T) {
 	a := setup(t, "matt")
-	id := session.DeterministicID("ZEN-1")
 	start := time.Now().Add(-5 * time.Hour)
-	proc := session.Proc{PID: 7, SessionID: id, ConfigDir: a.dir("matt"), ProcStart: start}
-	w := world{
-		agents: map[string][]herd.Agent{"": {{Name: "ZEN-1", PaneID: "w1:p1", AgentStatus: "idle"}}},
-		procs:  map[string][]session.Proc{a.dir("matt"): {proc}},
+	proc := func(key, pane string, pid int) session.Proc {
+		return session.Proc{PID: pid, SessionID: session.DeterministicID(key), ConfigDir: a.dir("matt"), ProcStart: start,
+			HerdrSocket: "/h/.config/herdr/herdr.sock", HerdrPane: pane}
 	}
-	w.install(t)
-	s := best(t, Poll(input(a, "ZEN-1")), "ZEN-1")
-	if s.PID != 7 || !s.ProcStart.Equal(start) || s.PaneID != "w1:p1" {
-		t.Fatalf("ZEN-1 = %+v, want process 7 in w1:p1", s)
+	world{
+		agents: map[string][]herd.Agent{"": {
+			{Name: "ZEN-1", PaneID: "w1:p1", AgentStatus: "idle"},
+			{Name: "ZEN-2", PaneID: "w1:p2", AgentStatus: "unknown"},
+			{Name: "ZEN-3", PaneID: "w1:p3", AgentStatus: "idle"}, // no process known
+		}},
+		procs: map[string][]session.Proc{a.dir("matt"): {proc("ZEN-1", "w1:p1", 1), proc("ZEN-2", "w1:p2", 2)}},
+	}.install(t)
+	got := Poll(input(a, "ZEN-1", "ZEN-2", "ZEN-3")).LeftIdle(nil, time.Hour, time.Hour, time.Now())
+	if len(got) != 1 || got[0].Key != "ZEN-1" {
+		t.Fatalf("left idle = %+v, want only ZEN-1", got)
 	}
 }

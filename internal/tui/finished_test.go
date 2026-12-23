@@ -16,7 +16,16 @@ import (
 // lookupFetcher also answers for tickets that aren't on the list.
 type lookupFetcher struct {
 	fakeFetcher
-	byKey map[string]linear.Issue
+	byKey    map[string]linear.Issue
+	projects map[string]bool // slug → finished
+}
+
+func (f lookupFetcher) FetchProjectFinished(_ context.Context, slug string) (bool, error) {
+	done, ok := f.projects[slug]
+	if !ok {
+		return false, errors.New("no project " + slug)
+	}
+	return done, nil
 }
 
 func (f lookupFetcher) FetchIssue(_ context.Context, key string) (linear.Issue, error) {
@@ -36,7 +45,9 @@ func TestADoneTicketOffTheListClosesItsSession(t *testing.T) {
 		"OLD-4": state("Validate", "completed"),
 		"OLD-5": state("Done", "completed"),
 		"OLD-6": state("Done", "completed"),
-	}}
+		"OLD-8": state("Done", "completed"),
+	}, nil}
+	rec.inUse = map[string]bool{"OLD-8": true} // back at work since the poll
 	now := time.Now()
 	long := now.Add(-3 * time.Hour)
 	m, _ = poll(t, m,
@@ -46,11 +57,12 @@ func TestADoneTicketOffTheListClosesItsSession(t *testing.T) {
 		idleFor("OLD-4", session.Idle, long),
 		idleFor("OLD-5", session.Idle, now.Add(-time.Hour)), // in use an hour ago
 		idleFor("OLD-6", session.Background, long),
+		idleFor("OLD-8", session.Idle, long),
 		idleFor("OLD-7", session.Idle, long), // Linear can't say
 	)
 	_, cmd := m.Update(refreshedMsg{issues: fixture()})
 	drainCmd(cmd)
-	got := slices.Sorted(slices.Values(rec.closedByNames))
+	got := slices.Sorted(slices.Values(rec.closedAll))
 	if want := []string{"OLD-1", "OLD-2"}; !slices.Equal(got, want) {
 		t.Fatalf("closed %v, want %v", got, want)
 	}
@@ -61,20 +73,41 @@ func TestADoneTicketOffTheListClosesItsSession(t *testing.T) {
 
 func TestAProjectFinishedOutsideTheDeckClosesItsSession(t *testing.T) {
 	m, rec := threeAccounts(t)
-	done := linear.Project{SlugID: "slug1", Name: "done", StatusType: "completed"}
-	open := linear.Project{SlugID: "slug2", Name: "open", StatusType: "started"}
-	m.myProjects = []linear.Project{done, open}
-	long := time.Now().Add(-3 * time.Hour)
+	m.fetch = lookupFetcher{fakeFetcher{fixture()}, nil, map[string]bool{"gone": true, "handedover": false}}
+	m.myProjects = []linear.Project{{SlugID: "mine", StatusType: "completed"}, {SlugID: "open", StatusType: "started"}}
+	m.allIssues = append(m.allIssues, linear.Issue{Identifier: "ZEN-77", ProjectSlugID: "theirs", ProjectStatusType: "canceled"})
 	var ss []fleet.Session
-	for _, p := range m.myProjects {
-		s := idleFor(p.Key(), session.Idle, long)
+	for i, slug := range []string{"mine", "open", "theirs", "gone", "handedover"} {
+		s := idleFor(linear.ProjectKeyPrefix+slug, session.Idle, time.Now().Add(time.Duration(i-10)*time.Hour))
 		s.Kind = ledger.Project
 		ss = append(ss, s)
 	}
 	m.fleet = fleet.Snapshot{Sessions: ss}
 	drainCmd(m.closeFinishedStrays(time.Now()))
-	if want := []string{done.Key()}; !slices.Equal(rec.closedByNames, want) {
-		t.Fatalf("closed %v, want %v", rec.closedByNames, want)
+	slices.Sort(rec.closedAll)
+	if want := []string{"proj-gone", "proj-mine", "proj-theirs"}; !slices.Equal(rec.closedAll, want) {
+		t.Fatalf("closed %v, want %v", rec.closedAll, want)
+	}
+}
+
+// A ticket Done before the deck started is listed but was never seen moving.
+func TestATicketDoneBeforeTheDeckStartedClosesItsSession(t *testing.T) {
+	m, rec := threeAccounts(t)
+	m.allIssues = withState("ZEN-9", "Done", "completed")
+	m.fleet = fleet.Snapshot{Sessions: []fleet.Session{idleFor("ZEN-9", session.Idle, time.Now().Add(-3*time.Hour))}}
+	drainCmd(m.closeFinishedStrays(time.Now()))
+	if want := []string{"ZEN-9"}; !slices.Equal(rec.closedAll, want) {
+		t.Fatalf("closed %v, want %v", rec.closedAll, want)
+	}
+}
+
+func TestAHandStartedClaudeStaysOutOfTheLedger(t *testing.T) {
+	m, _ := threeAccounts(t)
+	s := idleFor("claude", session.Idle, time.Now().Add(-time.Hour))
+	s.Kind, s.Focused = ledger.Scratch, true
+	poll(t, m, s)
+	if _, ok := ledger.Load()[s.ID]; ok {
+		t.Fatal("looking at a session the deck didn't start must not adopt it")
 	}
 }
 

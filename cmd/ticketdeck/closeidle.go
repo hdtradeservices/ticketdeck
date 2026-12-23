@@ -22,7 +22,8 @@ const closeIdleUsage = `usage: ticketdeck close-idle [--idle 2h] [--your-turn] [
 Lists the live sessions nobody has touched for at least --idle, biggest first,
 with the memory each would free. Untouched means no new turn, and not opened in
 the deck. With --yes it closes them. A closed session's
-conversation stays on disk: ⏎ on its row in the deck resumes it.
+conversation stays on disk: resume it from its row in the deck, or with
+claude --resume once its ticket is off your list.
 
 A session never qualifies while it is working, waiting on a prompt, out of
 usage, or has subagents or background tasks still running. "Your turn" sessions
@@ -40,6 +41,9 @@ func runCloseIdle(w io.Writer, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected %q (the limit goes after --idle, as in --idle 72h)", fs.Arg(0))
+	}
 
 	now := time.Now()
 	led := ledger.Load()
@@ -53,7 +57,7 @@ func runCloseIdle(w io.Writer, args []string) error {
 		Accounts: account.All(), Home: account.Current(), Keys: keys, Ledger: led,
 		Herdr: herd.Available(), Peers: true, Now: now,
 	})
-	pick := idleToClose(snap.Sessions, *idle, *yourTurn, now)
+	pick := idleToClose(snap, led, *idle, *yourTurn, now)
 	if len(pick) == 0 {
 		fmt.Fprintf(w, "no session has gone untouched for %s or longer\n", *idle)
 		if line := memSummary(snap); line != "" {
@@ -82,15 +86,21 @@ func runCloseIdle(w io.Writer, args []string) error {
 	}
 
 	closed, failed := 0, 0
+	freed = 0
 	for _, s := range pick {
-		if err := herd.Stop(s.Socket, s.PaneID, s.PID); err != nil {
+		ok, err := herd.CloseIfIdle(s.Ref())
+		switch {
+		case err != nil:
 			fmt.Fprintf(w, "%s: %v\n", s.Key, err)
 			failed++
-			continue
+		case !ok:
+			fmt.Fprintf(w, "%s: in use again, left open\n", s.Key)
+		default:
+			closed++
+			freed += s.Mem
 		}
-		closed++
 	}
-	fmt.Fprintf(w, "\nclosed %d of %d sessions, about %s. Each resumes from its row in the deck.\n", closed, len(pick), memuse.Human(freed))
+	fmt.Fprintf(w, "\nclosed %d of %d sessions, about %s. Conversations stay on disk: resume from the deck's row, or with claude --resume.\n", closed, len(pick), memuse.Human(freed))
 	if failed > 0 {
 		return fmt.Errorf("%d sessions didn't close", failed)
 	}
@@ -100,17 +110,12 @@ func runCloseIdle(w io.Writer, args []string) error {
 // idleToClose picks the live sessions it is safe to close for their memory,
 // biggest first. An unread one waits at least fleet.UnreadIdleAfter unless
 // yourTurn.
-func idleToClose(all []fleet.Session, idle time.Duration, yourTurn bool, now time.Time) []fleet.Session {
+func idleToClose(snap fleet.Snapshot, led map[string]ledger.Entry, idle time.Duration, yourTurn bool, now time.Time) []fleet.Session {
 	unread := idle
 	if !yourTurn {
 		unread = max(idle, fleet.UnreadIdleAfter)
 	}
-	var out []fleet.Session
-	for _, s := range all {
-		if s.LeftIdle(idle, unread, now) {
-			out = append(out, s)
-		}
-	}
+	out := snap.LeftIdle(led, idle, unread, now)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Mem > out[j].Mem })
 	return out
 }

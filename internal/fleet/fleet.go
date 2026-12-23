@@ -442,9 +442,10 @@ func (s Session) LastTouched() time.Time {
 // LeftIdle reports whether a live session can be closed without losing work and
 // has gone untouched long enough: read when its last reply was seen, unread
 // when it wasn't. One that is on screen, mid-turn, asking something, out of
-// usage or running background work never qualifies.
+// usage or running background work never qualifies. Nor does one whose process
+// is unknown: its background commands can't be counted then.
 func (s Session) LeftIdle(read, unread time.Duration, now time.Time) bool {
-	if !s.Live || s.PaneID == "" || s.Prompting || s.Focused || s.Activity.InFlight.Any() {
+	if !s.Live || s.PaneID == "" || s.Prompting || s.Focused || s.ProcStart.IsZero() || s.Activity.InFlight.Any() {
 		return false
 	}
 	after := read
@@ -457,6 +458,26 @@ func (s Session) LeftIdle(read, unread time.Duration, now time.Time) bool {
 	}
 	last := s.LastTouched()
 	return !last.IsZero() && now.Sub(last) >= after
+}
+
+// LeftIdle is the live sessions left idle that the deck can account for. It
+// leaves out one due to be carried on, and one started by hand that is neither
+// a ticket's or project's nor in the ledger, since no row would bring it back.
+func (s Snapshot) LeftIdle(led map[string]ledger.Entry, read, unread time.Duration, now time.Time) []Session {
+	var out []Session
+	for _, x := range s.Sessions {
+		e, known := led[x.ID]
+		known = known || x.Kind == ledger.Ticket || x.Kind == ledger.Project
+		if known && !x.Unnamed && e.Carry == nil && x.LeftIdle(read, unread, now) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// Ref addresses the session for a backend call.
+func (s Session) Ref() session.SessionRef {
+	return session.SessionRef{Name: s.Key, Status: s.Status, Ref: s.PaneID, Socket: s.Socket, SessionID: s.ID}
 }
 
 // LiveMem is the memory every live session on this machine uses, and how many

@@ -393,8 +393,68 @@ func Close(ref session.SessionRef) (string, error) {
 	if ref.Ref == "" {
 		return "", fmt.Errorf("no pane id for %s", ref.Name)
 	}
-	out, err := cmdAt(ref.Socket, "pane", "close", ref.Ref).CombinedOutput()
-	return string(out), err
+	agents, _ := ListAt(ref.Socket)
+	return closePane(ref.Socket, ref.Ref, agents, true)
+}
+
+// CloseIfIdle closes a session's pane only if herdr, asked again now, still
+// shows that session there, stopped and not on screen. It reports whether it
+// closed: a poll or a prompt can be old by the time a close acts on it.
+func CloseIfIdle(ref session.SessionRef) (bool, error) {
+	agents, err := ListAt(ref.Socket)
+	if err != nil {
+		return false, err
+	}
+	for _, a := range agents {
+		if a.PaneID != ref.Ref || ref.Ref == "" {
+			continue
+		}
+		if id := a.SessionID(); id != "" && ref.SessionID != "" && id != ref.SessionID {
+			return false, nil
+		}
+		if a.Focused || (a.AgentStatus != "idle" && a.AgentStatus != "done") {
+			return false, nil
+		}
+		out, err := closePane(ref.Socket, ref.Ref, agents, false)
+		if err != nil {
+			return false, fmt.Errorf("pane close %s: %w: %s", ref.Ref, err, strings.TrimSpace(out))
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+// closePane closes a pane and puts focus back where it was: closing a tab makes
+// herdr focus its neighbor, which would send the user's next keys to some other
+// session. before is the agent list from just before the close. With nothing
+// known to have had focus, toDeck picks the deck.
+func closePane(socket, paneID string, before []Agent, toDeck bool) (string, error) {
+	out, err := cmdAt(socket, "pane", "close", paneID).CombinedOutput()
+	if err != nil {
+		return string(out), err
+	}
+	had := ""
+	for _, a := range before {
+		if a.Focused && a.PaneID != paneID {
+			had = a.PaneID
+		}
+	}
+	if had == "" {
+		if toDeck && socket == "" {
+			focusDeck(before)
+		}
+		return string(out), nil
+	}
+	after, err := ListAt(socket)
+	if err != nil {
+		return string(out), nil
+	}
+	for _, a := range after {
+		if a.PaneID == had && !a.Focused {
+			_ = cmdAt(socket, "agent", "focus", had).Run()
+		}
+	}
+	return string(out), nil
 }
 
 // stopWait bounds how long Stop waits for a closed pane's claude to exit, and
@@ -482,14 +542,7 @@ func CloseByName(agents []Agent, name string) (string, error) {
 			if a.PaneID == "" {
 				return "", nil
 			}
-			out, err := exec.Command(herdrBin, "pane", "close", a.PaneID).CombinedOutput()
-			// Closing a ticket's own tab makes herdr focus the neighbor tab; pull
-			// focus back to the deck so a Done/Cancel from the list lands on the
-			// ticket list rather than on some adjacent session.
-			if err == nil {
-				focusDeck(agents)
-			}
-			return string(out), err
+			return closePane("", a.PaneID, agents, true)
 		}
 	}
 	return "", nil

@@ -110,7 +110,9 @@ same conversation. A session that is mid-turn asks for `y` first. **`X`** clears
 sessions you've left behind: after one `y`, it closes every session in this deck, ad-hoc
 ones included, with no new turn and no visit from you for 2 hours. One whose answer you
 haven't read (`◉`) gets 24 hours. It skips any that is on screen, working, running
-background tasks, asking something, out of usage or being moved.
+background tasks, asking something, out of usage or being moved, and looks again right
+before each close. The conversation of a ticket no longer on your list loses its row, but
+stays on disk for `claude --resume`.
 
 A session whose ticket or project is finished closes by itself, wherever it was moved from.
 Finished while the deck is watching, it closes after 10 idle minutes; found finished later

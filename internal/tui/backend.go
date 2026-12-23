@@ -38,6 +38,9 @@ type Backend interface {
 	// CloseSession stops/closes a session (fire-and-return). The Claude
 	// transcript persists, so it stays resumable.
 	CloseSession(ref session.SessionRef) (string, error)
+	// CloseIdle is CloseSession for a session believed idle: it looks again
+	// first, and reports false when the session is back in use.
+	CloseIdle(ref session.SessionRef) (bool, error)
 	// Send types text into a running session named `name` and submits it, without
 	// switching to it (fire-and-return). Used to fire a message at a session.
 	Send(name, text string) (string, error)
@@ -147,6 +150,9 @@ func (ClaudeBackend) CloseSession(ref session.SessionRef) (string, error) {
 	return "", fmt.Errorf("closing sessions requires the herdr backend")
 }
 
+// CloseIdle is a no-op for the built-in backend, like CloseByName.
+func (ClaudeBackend) CloseIdle(session.SessionRef) (bool, error) { return false, nil }
+
 // Send is unsupported for the built-in backend (no multiplexer to inject into).
 func (ClaudeBackend) Send(name, text string) (string, error) {
 	return "", fmt.Errorf("sending to a session requires the herdr backend")
@@ -224,6 +230,10 @@ func (HerdBackend) FocusSpec(ref session.SessionRef) session.LaunchSpec {
 
 func (HerdBackend) CloseSession(ref session.SessionRef) (string, error) {
 	return herd.Close(ref)
+}
+
+func (HerdBackend) CloseIdle(ref session.SessionRef) (bool, error) {
+	return herd.CloseIfIdle(ref)
 }
 
 func (HerdBackend) Send(name, text string) (string, error) {

@@ -605,3 +605,47 @@ func TestParseAgentsMarksAPaneWithoutAName(t *testing.T) {
 		t.Errorf("unnamed pane = %+v, want Name=claude, Unnamed", agents[1])
 	}
 }
+
+// closeScript is a herdr whose close moves focus to w1:p2, as closing a tab
+// does. The user is at w1:p1.
+const closeScript = `
+log=%[1]s
+case "$1 $2" in
+"agent list")
+  one=true; two=false
+  grep -q "pane close" "$log" 2>/dev/null && { one=false; two=true; }
+  echo '{"result":{"agents":[
+    {"name":"zen-1","pane_id":"w1:p1","agent_status":"working","focused":'$one'},
+    {"name":"zen-2","pane_id":"w1:p2","agent_status":"working","focused":'$two'},
+    {"name":"zen-3","pane_id":"w1:p3","agent_status":"idle","focused":false,"agent_session":{"value":"s3"}},
+    {"name":"deck","pane_id":"w1:p9","agent_status":"unknown","focused":false}]}}' ;;
+*) echo "$@" >> "$log" ;;
+esac
+`
+
+func TestCloseIfIdleClosesAndGivesFocusBack(t *testing.T) {
+	log := fakeHerdrScript(t, closeScript)
+	ok, err := CloseIfIdle(session.SessionRef{Name: "ZEN-3", Ref: "w1:p3", SessionID: "s3"})
+	if err != nil || !ok {
+		t.Fatalf("closed = %v, %v", ok, err)
+	}
+	if got, want := log(), "pane close w1:p3\nagent focus w1:p1"; got != want {
+		t.Errorf("ran %q, want %q", got, want)
+	}
+}
+
+func TestCloseIfIdleLeavesASessionInUse(t *testing.T) {
+	log := fakeHerdrScript(t, closeScript)
+	for _, ref := range []session.SessionRef{
+		{Ref: "w1:p1"}, {Ref: "w1:p2"}, // on screen; working
+		{Ref: "w1:p3", SessionID: "other"}, // the pane runs something else now
+		{Ref: "w1:p7"}, {},                 // gone
+	} {
+		if ok, err := CloseIfIdle(ref); ok || err != nil {
+			t.Errorf("%+v: closed = %v, %v", ref, ok, err)
+		}
+	}
+	if log() != "" {
+		t.Errorf("ran %q, want nothing", log())
+	}
+}

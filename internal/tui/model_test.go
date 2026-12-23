@@ -103,6 +103,7 @@ func (fakeBackend) CloseSession(session.SessionRef) (string, error) { return "",
 
 func (fakeBackend) Send(name, text string) (string, error)        { return "", nil }
 func (fakeBackend) Prompt(name, text string) (string, error)      { return "", nil }
+func (fakeBackend) CloseIdle(session.SessionRef) (bool, error)    { return true, nil }
 func (fakeBackend) CloseByName(name string) (string, error)       { return "", nil }
 func (fakeBackend) Triage(session.Ticket, string) (string, error) { return "", nil }
 
@@ -460,20 +461,20 @@ func TestStatusChangeCanceledAndNoWriter(t *testing.T) {
 
 type recBackend struct {
 	fakeBackend
-	closed        string
-	closedAll     []string // every CloseSession, in order
-	sent          string   // "name:text"
-	closedByName  string
-	closedByNames []string
-	triaged       string // ticket key
-	moves         []Move
-	moveErr       error    // what Move returns
-	keys          []string // "name:keys"
-	prompts       int
-	promptErr     error
-	limitMenu     bool // what LimitMenu reads off every screen
-	waitOffered   bool // whether every screen's limit menu offers to wait
-	waited        []string
+	closed       string
+	closedAll    []string // every CloseSession, in order
+	sent         string   // "name:text"
+	closedByName string
+	inUse        map[string]bool // sessions CloseIdle finds back in use
+	triaged      string          // ticket key
+	moves        []Move
+	moveErr      error    // what Move returns
+	keys         []string // "name:keys"
+	prompts      int
+	promptErr    error
+	limitMenu    bool // what LimitMenu reads off every screen
+	waitOffered  bool // whether every screen's limit menu offers to wait
+	waited       []string
 }
 
 func (r *recBackend) LimitMenu(string) bool { return r.limitMenu }
@@ -507,6 +508,14 @@ func (r *recBackend) CloseSession(ref session.SessionRef) (string, error) {
 	return "", nil
 }
 
+func (r *recBackend) CloseIdle(ref session.SessionRef) (bool, error) {
+	if r.inUse[ref.Name] {
+		return false, nil
+	}
+	_, err := r.CloseSession(ref)
+	return true, err
+}
+
 func (r *recBackend) Send(name, text string) (string, error) {
 	r.sent = name + ":" + text
 	return "", nil
@@ -521,7 +530,6 @@ func (r *recBackend) Prompt(name, text string) (string, error) {
 
 func (r *recBackend) CloseByName(name string) (string, error) {
 	r.closedByName = name
-	r.closedByNames = append(r.closedByNames, name)
 	return "", nil
 }
 

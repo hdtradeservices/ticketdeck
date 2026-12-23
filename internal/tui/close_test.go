@@ -115,3 +115,37 @@ func TestShiftXWithNothingStaleSaysSo(t *testing.T) {
 		t.Errorf("notice = %q", m.notice)
 	}
 }
+
+func TestShiftXLeavesASessionThatWentBackToWork(t *testing.T) {
+	m, rec := threeAccounts(t)
+	old := time.Now().Add(-5 * time.Hour)
+	a, b, c := idleFor("ZEN-9", session.Idle, old), idleFor("ZEN-5", session.Idle, old), idleFor("ZEN-2", session.Idle, old)
+	m, _ = poll(t, m, a, b, c)
+	next, _ := m.Update(runes("X"))
+	m = next.(Model)
+	b.Status = session.Working // the next poll sees this one
+	m, _ = poll(t, m, a, b, c)
+	rec.inUse = map[string]bool{"ZEN-2": true} // and only a fresh look sees this one
+	next, cmd := m.Update(runes("y"))
+	drainCmd(cmd)
+	if want := []string{"ZEN-9"}; !slices.Equal(rec.closedAll, want) {
+		t.Fatalf("closed %v, want %v (notice %q)", rec.closedAll, want, next.(Model).notice)
+	}
+}
+
+func TestXRefusesMidMoveAndInDemo(t *testing.T) {
+	m, rec := threeAccounts(t)
+	m, _ = poll(t, m, idleFor("ZEN-9", session.Idle, time.Now()))
+	m.moving["ZEN-9"] = true
+	_, cmd := m.Update(runes("x"))
+	drainCmd(cmd)
+	delete(m.moving, "ZEN-9")
+	m.demo = true
+	for _, k := range []string{"x", "X"} {
+		_, cmd = m.Update(runes(k))
+		drainCmd(cmd)
+	}
+	if len(rec.closedAll) != 0 {
+		t.Fatalf("closed %v, want nothing", rec.closedAll)
+	}
+}

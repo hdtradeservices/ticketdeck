@@ -19,6 +19,7 @@ import (
 type closePrompt struct {
 	sessions []fleet.Session
 	what     string // what the prompt asks about, e.g. "ZEN-12 is working"
+	idle     bool   // gathered by X: close only those still idle at the y
 }
 
 // closeKeyed closes the session behind a ticket or project row. The ticket and
@@ -29,6 +30,12 @@ func (m Model) closeKeyed(key string) (tea.Model, tea.Cmd) {
 	label := m.label(key)
 	s, ok := m.fleet.Best(key)
 	switch {
+	case m.demo:
+		m.notice = "closing sessions needs a live backend"
+		return m, nil
+	case m.busy(key):
+		m.notice = label + " is being moved or started — try again in a moment"
+		return m, nil
 	case !ok || !s.Live:
 		m.notice = label + " has no running session to close"
 		return m, nil
@@ -40,12 +47,16 @@ func (m Model) closeKeyed(key string) (tea.Model, tea.Cmd) {
 		m.closing = &closePrompt{sessions: []fleet.Session{s}, what: label + " is " + busyWord(s.Status)}
 		return m, nil
 	}
-	return m.closeNow([]fleet.Session{s})
+	return m.closeNow([]fleet.Session{s}, false)
 }
 
 // closeStale offers to close every session this deck runs that has been left
 // untouched, whether its ticket is still on the deck or not.
 func (m Model) closeStale(now time.Time) (tea.Model, tea.Cmd) {
+	if m.demo {
+		m.notice = "closing sessions needs a live backend"
+		return m, nil
+	}
 	stale := m.staleSessions(now)
 	if len(stale) == 0 {
 		m.notice = fmt.Sprintf("no session has gone untouched for %s (%s if unread)", hours(fleet.IdleAfter), hours(fleet.UnreadIdleAfter))
@@ -65,8 +76,25 @@ func (m Model) closeStale(now time.Time) (tea.Model, tea.Cmd) {
 	if freed > 0 {
 		what += ", about " + memuse.Human(freed)
 	}
-	m.closing = &closePrompt{sessions: stale, what: what + " (" + strings.Join(shown, ", ") + ")"}
+	what += " (" + strings.Join(shown, ", ") + ")"
+	if n := m.offList(stale); n > 0 {
+		what += fmt.Sprintf(", %d no longer on your list", n)
+	}
+	m.closing = &closePrompt{sessions: stale, what: what, idle: true}
 	return m, nil
+}
+
+// offList counts the sessions that lose their row once closed: those of tickets
+// and projects the deck no longer lists.
+func (m Model) offList(ss []fleet.Session) int {
+	n := 0
+	keys := m.sessionKeys()
+	for _, s := range ss {
+		if s.Kind != ledger.Scratch && !slices.Contains(keys, s.Key) {
+			n++
+		}
+	}
+	return n
 }
 
 func hours(d time.Duration) string { return fmt.Sprintf("%dh", int(d.Hours())) }
@@ -77,23 +105,11 @@ func (m Model) staleSessions(now time.Time) []fleet.Session {
 }
 
 // leftIdle is this deck's sessions untouched for the given times, longest
-// first. It leaves out one mid-move or due to be carried on, and one the
-// ledger doesn't know that has no ticket or project to be resumed from.
+// first, without those a step is already in flight for.
 func (m Model) leftIdle(read, unread time.Duration, now time.Time) []fleet.Session {
-	var out []fleet.Session
-	for _, s := range m.fleet.Sessions {
-		if !s.Home || s.Unnamed || !s.LeftIdle(read, unread, now) {
-			continue
-		}
-		e, known := m.ledger[s.ID]
-		if m.moving[s.Key] || m.telling[s.Key] || m.launching[s.Key] || e.Carry != nil {
-			continue
-		}
-		if !known && s.Kind != ledger.Ticket && s.Kind != ledger.Project {
-			continue
-		}
-		out = append(out, s)
-	}
+	out := slices.DeleteFunc(m.fleet.LeftIdle(m.ledger, read, unread, now), func(s fleet.Session) bool {
+		return !s.Home || m.busy(s.Key)
+	})
 	slices.SortStableFunc(out, func(a, b fleet.Session) int { return a.LastTouched().Compare(b.LastTouched()) })
 	return out
 }
@@ -120,32 +136,54 @@ func (m Model) updateClosing(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.notice = "nothing closed"
 		return m, nil
 	}
-	return m.closeNow(c.sessions)
+	if !c.idle {
+		return m.closeNow(c.sessions, false)
+	}
+	still := map[string]bool{}
+	for _, s := range m.staleSessions(time.Now()) {
+		still[s.PaneID] = true
+	}
+	ss := slices.DeleteFunc(slices.Clone(c.sessions), func(s fleet.Session) bool { return !still[s.PaneID] })
+	if len(ss) == 0 {
+		m.notice = "nothing closed — they are all in use again"
+		return m, nil
+	}
+	return m.closeNow(ss, true)
 }
 
 // closeNow closes each session's pane, one after another, and reports once.
-// Closing by hand also calls off any promise to carry a session on.
-func (m Model) closeNow(ss []fleet.Session) (tea.Model, tea.Cmd) {
+// idleOnly leaves one open that is back in use. Closing by hand also calls off
+// any promise to carry a session on.
+func (m Model) closeNow(ss []fleet.Session, idleOnly bool) (tea.Model, tea.Cmd) {
 	refs := make([]session.SessionRef, 0, len(ss))
 	for _, s := range ss {
 		if s.ID != "" && m.ledger[s.ID].Carry != nil {
 			m.endPromise(s.ID)
 		}
-		refs = append(refs, session.SessionRef{Name: s.Key, Status: s.Status, Ref: s.PaneID, Socket: s.Socket, SessionID: s.ID})
+		refs = append(refs, s.Ref())
 	}
-	what := m.label(ss[0].Key)
+	name := m.label(ss[0].Key)
 	if len(ss) > 1 {
-		what = fmt.Sprintf("%d sessions", len(ss))
+		name = fmt.Sprintf("%d sessions", len(ss))
 	}
-	m.notice = "closing " + what + "…"
+	m.notice = "closing " + name + "…"
 	backend := m.backend
 	return m, func() tea.Msg {
-		var failed []string
-		var outs []string
+		var failed, outs []string
+		closed := 0
 		for _, r := range refs {
-			if out, err := backend.CloseSession(r); err != nil {
+			ok, out, err := true, "", error(nil)
+			if idleOnly {
+				ok, err = backend.CloseIdle(r)
+			} else {
+				out, err = backend.CloseSession(r)
+			}
+			switch {
+			case err != nil:
 				failed = append(failed, r.Name)
 				outs = append(outs, r.Name+": "+firstNonEmpty(strings.TrimSpace(out), err.Error()))
+			case ok:
+				closed++
 			}
 		}
 		if len(failed) > 0 {
@@ -155,11 +193,14 @@ func (m Model) closeNow(ss []fleet.Session) (tea.Model, tea.Cmd) {
 				output: strings.Join(outs, "; "),
 			}
 		}
-		return detachedDoneMsg{action: "closed " + what + " (resumable with ⏎)"}
+		if closed < len(refs) {
+			name = fmt.Sprintf("%d of %d sessions, the rest in use again", closed, len(refs))
+		}
+		return detachedDoneMsg{action: "closed " + name}
 	}
 }
 
 // closingLine is the footer while a close waits on its y.
 func (m Model) closingLine() string {
-	return noticeStyle.Render(fmt.Sprintf("  close %s?   y close (stays on the deck, resumable) · esc cancel", m.closing.what))
+	return noticeStyle.Render(fmt.Sprintf("  close %s?   y close (conversations stay on disk) · esc cancel", m.closing.what))
 }

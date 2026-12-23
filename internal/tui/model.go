@@ -641,7 +641,13 @@ const seenEvery = 5 * time.Minute
 
 // recordSeen remembers across restarts that a session was on screen.
 func (m *Model) recordSeen(s fleet.Session, now time.Time) {
-	if m.demo || s.ID == "" || now.Sub(m.ledger[s.ID].Seen) < seenEvery {
+	e, known := m.ledger[s.ID]
+	if m.demo || s.ID == "" || now.Sub(e.Seen) < seenEvery {
+		return
+	}
+	// A claude started by hand stays out of the ledger: an entry would make the
+	// deck claim its pane.
+	if !known && s.Kind != ledger.Ticket && s.Kind != ledger.Project {
 		return
 	}
 	err := ledger.Update(s.ID, func(e *ledger.Entry) {
@@ -1923,17 +1929,25 @@ func (m Model) triageTicketNow(is linear.Issue) (tea.Model, tea.Cmd) {
 // closeSession stops an "other session" (fire-and-return); the transcript stays.
 // Closing it by hand also calls off any promise to carry it on.
 func (m Model) closeSession(s session.SessionRef) (tea.Model, tea.Cmd) {
+	if m.demo {
+		m.notice = "closing sessions needs a live backend"
+		return m, nil
+	}
+	if m.busy(s.Name) {
+		m.notice = s.Name + " is being moved or started — try again in a moment"
+		return m, nil
+	}
 	if s.SessionID != "" && m.ledger[s.SessionID].Carry != nil {
 		m.endPromise(s.SessionID)
 	}
 	m.notice = "closing " + s.Name + "…"
-	backend, demo := m.backend, m.demo
+	backend := m.backend
 	return m, func() tea.Msg {
 		out, err := backend.CloseSession(s)
 		// An ad-hoc session stays listed as stopped while the ledger remembers
 		// it, so one x would only dim the row. Closing it forgets it too. Read
 		// the kind from disk: another deck may have started it.
-		if err == nil && !demo && s.SessionID != "" && ledger.Load()[s.SessionID].Kind == ledger.Scratch {
+		if err == nil && s.SessionID != "" && ledger.Load()[s.SessionID].Kind == ledger.Scratch {
 			if ferr := forget(s.SessionID); ferr != nil {
 				debugLog.Printf("forgetting closed %s failed: %v", s.Name, ferr)
 			}

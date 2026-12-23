@@ -53,6 +53,17 @@ func (t Tail) Stopped() bool {
 	return t.Err != nil && !t.AskedAt.IsZero() && !t.AskedAt.After(t.LastAt)
 }
 
+// LastTurn is when the conversation last moved: its newest dated entry or the
+// lead's last request. The file's mtime can't say that: Claude Code goes on
+// writing undated bookkeeping to a session nobody has touched (ZEN-9829's last
+// turn was 2026-12-11, its file was written 2026-12-22).
+func (t Tail) LastTurn() time.Time {
+	if t.AskedAt.After(t.UpdatedAt) {
+		return t.AskedAt
+	}
+	return t.UpdatedAt
+}
+
 // APIError is a turn that ended on an API error instead of a reply.
 type APIError struct {
 	Kind      string // "rate_limit", "authentication_failed", "server_error", …

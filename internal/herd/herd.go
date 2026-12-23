@@ -37,6 +37,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hdtradeservices/ticketdeck/internal/session"
@@ -90,6 +91,10 @@ type Agent struct {
 	// replaced — claude quit and started again by hand in the same pane.
 	Unnamed bool `json:"-"`
 }
+
+// Stopped reports whether herdr says outright that the agent's turn is over.
+// "unknown" doesn't, though statusOf shows it as idle.
+func (a Agent) Stopped() bool { return a.AgentStatus == "idle" || a.AgentStatus == "done" }
 
 // SessionID is the Claude session herdr says the pane runs, "" when it doesn't
 // know.
@@ -393,8 +398,95 @@ func Close(ref session.SessionRef) (string, error) {
 	if ref.Ref == "" {
 		return "", fmt.Errorf("no pane id for %s", ref.Name)
 	}
-	out, err := cmdAt(ref.Socket, "pane", "close", ref.Ref).CombinedOutput()
-	return string(out), err
+	closing.Lock()
+	defer closing.Unlock()
+	return closePane(ref.Socket, ref.Ref, true)
+}
+
+// CloseIfIdle closes a session's pane only if herdr, asked again now, still
+// shows that session there, stopped and not on screen. It reports whether it
+// closed: a poll or a prompt can be old by the time a close acts on it.
+func CloseIfIdle(ref session.SessionRef) (bool, error) {
+	closing.Lock()
+	defer closing.Unlock()
+	agents, err := ListAt(ref.Socket)
+	if err != nil {
+		return false, err
+	}
+	for _, a := range agents {
+		if a.PaneID != ref.Ref || ref.Ref == "" {
+			continue
+		}
+		if id := a.SessionID(); id != "" && ref.SessionID != "" && id != ref.SessionID {
+			return false, nil
+		}
+		if a.Focused || !a.Stopped() {
+			return false, nil
+		}
+		out, err := closePane(ref.Socket, ref.Ref, false)
+		if err != nil {
+			return false, fmt.Errorf("pane close %s: %w: %s", ref.Ref, err, strings.TrimSpace(out))
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+// closing lets one pane close at a time: a second close would take the neighbor
+// the first one has focused for where the user was.
+var closing sync.Mutex
+
+// closePane closes a pane and puts focus back where it was: closing a tab makes
+// herdr focus its neighbor, which would send the user's next keys to some other
+// session. When it can't tell where focus was, or that was the closed pane,
+// toDeck picks the deck. The caller holds closing.
+func closePane(socket, paneID string, toDeck bool) (string, error) {
+	had, _ := focusedPane(socket)
+	out, err := cmdAt(socket, "pane", "close", paneID).CombinedOutput()
+	if err != nil {
+		return string(out), err
+	}
+	if had.PaneID == "" || had.PaneID == paneID {
+		if toDeck && socket == "" {
+			if agents, err := List(); err == nil {
+				focusDeck(agents)
+			}
+		}
+		return string(out), nil
+	}
+	if now, err := focusedPane(socket); err == nil && now.PaneID != had.PaneID {
+		_ = cmdAt(socket, "tab", "focus", had.TabID).Run()
+	}
+	return string(out), nil
+}
+
+type pane struct {
+	PaneID  string `json:"pane_id"`
+	TabID   string `json:"tab_id"`
+	Focused bool   `json:"focused"`
+}
+
+// focusedPane is the pane on screen, whatever runs in it; `agent list` leaves
+// out a shell or an editor. The zero pane when none is.
+func focusedPane(socket string) (pane, error) {
+	out, err := cmdAt(socket, "pane", "list").Output()
+	if err != nil {
+		return pane{}, fmt.Errorf("herdr pane list: %w", err)
+	}
+	var r struct {
+		Result struct {
+			Panes []pane `json:"panes"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out, &r); err != nil {
+		return pane{}, fmt.Errorf("herdr pane list: %w", err)
+	}
+	for _, p := range r.Result.Panes {
+		if p.Focused {
+			return p, nil
+		}
+	}
+	return pane{}, nil
 }
 
 // stopWait bounds how long Stop waits for a closed pane's claude to exit, and
@@ -415,6 +507,11 @@ func Stop(socket, paneID string, pid int) error {
 	if out, err := cmdAt(socket, "pane", "close", paneID).CombinedOutput(); err != nil {
 		return fmt.Errorf("pane close %s: %w: %s", paneID, err, strings.TrimSpace(string(out)))
 	}
+	return WaitExit(pid)
+}
+
+// WaitExit waits for the claude process of a closed pane to exit.
+func WaitExit(pid int) error {
 	if pid <= 0 {
 		time.Sleep(unknownPidWait)
 		return nil
@@ -482,14 +579,9 @@ func CloseByName(agents []Agent, name string) (string, error) {
 			if a.PaneID == "" {
 				return "", nil
 			}
-			out, err := exec.Command(herdrBin, "pane", "close", a.PaneID).CombinedOutput()
-			// Closing a ticket's own tab makes herdr focus the neighbor tab; pull
-			// focus back to the deck so a Done/Cancel from the list lands on the
-			// ticket list rather than on some adjacent session.
-			if err == nil {
-				focusDeck(agents)
-			}
-			return string(out), err
+			closing.Lock()
+			defer closing.Unlock()
+			return closePane("", a.PaneID, true)
 		}
 	}
 	return "", nil

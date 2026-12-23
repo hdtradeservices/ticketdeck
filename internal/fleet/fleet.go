@@ -33,6 +33,7 @@ import (
 	"github.com/hdtradeservices/ticketdeck/internal/herd"
 	"github.com/hdtradeservices/ticketdeck/internal/ledger"
 	"github.com/hdtradeservices/ticketdeck/internal/linear"
+	"github.com/hdtradeservices/ticketdeck/internal/memuse"
 	"github.com/hdtradeservices/ticketdeck/internal/session"
 )
 
@@ -84,9 +85,16 @@ type Session struct {
 	// Prompting: a dialog of its own is on screen — a permission prompt, a
 	// question, or Claude's what-now menu after a usage limit. Typing into it
 	// would answer it, so it has to be dismissed before anything is sent.
-	Prompting  bool
+	Prompting bool
+	// Unsure: herdr can't tell what the pane is doing, and Status only assumes
+	// idle.
+	Unsure     bool
 	Activity   session.Activity
-	LastActive time.Time // when it last wrote to its transcript
+	LastActive time.Time // a live session's last turn; a stopped one's last transcript write
+	Seen       time.Time // when it was last on screen, from the ledger; zero when unknown
+	// Mem is what a live session's process tree (claude and the MCP servers
+	// under it) costs the machine, in bytes. 0 when unknown.
+	Mem int64
 }
 
 // Snapshot is one poll's result.
@@ -116,6 +124,7 @@ var (
 	agentsOf   = session.Agents
 	activityOf = session.ActivityOf
 	activityAt = session.ActivityAt
+	memOf      = memuse.Shared.Trees
 )
 
 var ticketKeyRE = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
@@ -253,6 +262,7 @@ func Poll(in Input) Snapshot {
 				Status:  herd.StatusOf(a),
 			}
 			s.Prompting = s.Status == session.NeedsInput
+			s.Unsure = s.Status == session.Idle && !a.Stopped() && !a.Focused
 			if !l.own {
 				s.Socket, s.Workspace = l.ws.Socket, l.ws.Name()
 			}
@@ -359,9 +369,13 @@ func Poll(in Input) Snapshot {
 		s.Kind = kindOf(s.Key, s.ID, in.Ledger)
 		if s.ID != "" {
 			liveIDs[s.ID] = true
+			s.Seen = in.Ledger[s.ID].Seen
 			if f, ok := disk[s.ConfigDir][s.ID]; ok {
 				s.LastActive = f.mod
 				s.Activity = activityAt(f.path, s.ProcStart)
+				if t := s.Activity.Tail.LastTurn(); !t.IsZero() {
+					s.LastActive = t
+				}
 			} else {
 				s.Activity = activityOf(s.ConfigDir, s.ID, in.Cwd, s.ProcStart)
 			}
@@ -393,8 +407,109 @@ func Poll(in Input) Snapshot {
 			snap.Sessions = append(snap.Sessions, s)
 		}
 	}
+	var pids []int
+	for _, s := range snap.Sessions {
+		if s.Live && s.PID > 0 {
+			pids = append(pids, s.PID)
+		}
+	}
+	if mem := memOf(pids); len(mem) > 0 {
+		for i := range snap.Sessions {
+			if s := &snap.Sessions[i]; s.Live {
+				s.Mem = mem[s.PID]
+			}
+		}
+	}
 	sort.SliceStable(snap.Sessions, func(i, j int) bool { return snap.Sessions[i].Key < snap.Sessions[j].Key })
 	return snap
+}
+
+// A session left alone this long is one to offer closing. An answer nobody has
+// read gets longer, since closing its session takes its ◉ off the deck.
+const (
+	IdleAfter       = 2 * time.Hour
+	UnreadIdleAfter = 24 * time.Hour
+)
+
+// LastTouched is the last sign anyone used the session: its last turn, the last
+// time it was on screen, or its start.
+func (s Session) LastTouched() time.Time {
+	last := s.LastActive
+	for _, t := range []time.Time{s.Seen, s.ProcStart} {
+		if t.After(last) {
+			last = t
+		}
+	}
+	return last
+}
+
+// LeftIdle reports whether a live session can be closed without losing work and
+// has gone untouched long enough: read when its last reply was seen, unread
+// when it wasn't. One that is on screen, mid-turn, asking something, out of
+// usage or running background work never qualifies. Nor does one whose process
+// is unknown: its background commands can't be counted then.
+func (s Session) LeftIdle(read, unread time.Duration, now time.Time) bool {
+	if !s.Live || s.PaneID == "" || s.Prompting || s.Unsure || s.Focused || s.ProcStart.IsZero() || s.Activity.InFlight.Any() {
+		return false
+	}
+	after := read
+	switch s.Status {
+	case session.Idle:
+	case session.Unread:
+		after = unread
+	default:
+		return false
+	}
+	last := s.LastTouched()
+	return !last.IsZero() && now.Sub(last) >= after
+}
+
+// LeftIdle is the live sessions left idle that the deck can account for. It
+// leaves out one due to be carried on, and one started by hand that is neither
+// a ticket's or project's nor in the ledger, since no row would bring it back.
+func (s Snapshot) LeftIdle(led map[string]ledger.Entry, read, unread time.Duration, now time.Time) []Session {
+	var out []Session
+	for _, x := range s.Sessions {
+		e, known := led[x.ID]
+		known = known && !e.Forgotten || x.Kind == ledger.Ticket || x.Kind == ledger.Project
+		if known && !x.Unnamed && e.Carry == nil && x.LeftIdle(read, unread, now) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// StillIdle reads the transcript again and reports whether the session has had
+// no turn since the poll and has nothing running. herdr shows a session that
+// answered in between as stopped, just as it was before.
+func (s Session) StillIdle() bool {
+	if s.ID == "" {
+		return true
+	}
+	var a session.Activity
+	if s.Activity.Path != "" {
+		a = activityAt(s.Activity.Path, s.ProcStart)
+	} else {
+		a = activityOf(s.ConfigDir, s.ID, s.Cwd, s.ProcStart)
+	}
+	return !a.InFlight.Any() && !a.Tail.LastTurn().After(s.Activity.Tail.LastTurn())
+}
+
+// Ref addresses the session for a backend call.
+func (s Session) Ref() session.SessionRef {
+	return session.SessionRef{Name: s.Key, Status: s.Status, Ref: s.PaneID, Socket: s.Socket, SessionID: s.ID}
+}
+
+// LiveMem is the memory every live session on this machine uses, and how many
+// of them it could read.
+func (s Snapshot) LiveMem() (total int64, n int) {
+	for _, x := range s.Sessions {
+		if x.Live && x.Mem > 0 {
+			total += x.Mem
+			n++
+		}
+	}
+	return total, n
 }
 
 // notTheirs reports an error a transcript ends on that says nothing about the

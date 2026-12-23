@@ -463,6 +463,42 @@ func (c *Client) FetchIssue(ctx context.Context, key string) (Issue, error) {
 	return parsed.Data.Issues.Nodes[0].toIssue(), nil
 }
 
+const projectStatusQuery = `
+query ProjectStatus($slug: String!) {
+  projects(first: 1, filter: { slugId: { eq: $slug } }) {
+    nodes { status { type } }
+  }
+}`
+
+// FetchProjectFinished reports whether the project with this slug id is
+// completed or canceled. Read-only (BR-2b).
+func (c *Client) FetchProjectFinished(ctx context.Context, slugID string) (bool, error) {
+	raw, err := c.postGraphQL(ctx, projectStatusQuery, map[string]any{"slug": slugID})
+	if err != nil {
+		return false, err
+	}
+	var parsed struct {
+		Data struct {
+			Projects struct {
+				Nodes []projectNode `json:"nodes"`
+			} `json:"projects"`
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return false, fmt.Errorf("linear: decode: %w", err)
+	}
+	if len(parsed.Errors) > 0 {
+		return false, fmt.Errorf("linear: %s", parsed.Errors[0].Message)
+	}
+	if len(parsed.Data.Projects.Nodes) == 0 {
+		return false, fmt.Errorf("linear: no project %s", slugID)
+	}
+	return Project{StatusType: parsed.Data.Projects.Nodes[0].Status.Type}.Finished(), nil
+}
+
 // splitKey parses a ticket key ("ZEN-3309") into its team key and number.
 func splitKey(key string) (string, int, error) {
 	key = strings.TrimSpace(strings.ToUpper(key))

@@ -95,6 +95,7 @@ tickets instead.
 | **jump to what needs you** | `]` / `[` — the next or previous session waiting on you: a question or permission prompt, a turn nobody has read, a usage limit, an API error. Unfolds whatever hides it. The title bar counts them (`◆ 3 need you`). |
 | **every key** | `?` |
 | refresh | `r` — a manual refresh. Session badges also refresh on their own every few seconds, and the instant the deck regains focus, so you don't have to. |
+| quit | `q` (standalone) — **under the `deck` launcher `q` is disabled** so it can't orphan the deck; leave herdr with `Ctrl+b q` (detach, keeps sessions running), or `Ctrl+c` as a hard exit |
 
 An **"Other sessions"** section at the bottom lists live Claude sessions not shown as a
 ticket badge — ad-hoc `n` sessions and sessions for tickets that dropped off the list
@@ -102,7 +103,22 @@ ticket badge — ad-hoc `n` sessions and sessions for tickets that dropped off t
 deck remembers that aren't running. With the cursor on one: `Enter` switches to it (brings
 it in, or resumes it), **`x` closes it** (its transcript persists; an ad-hoc one also drops off
 the deck, running or stopped), **`R` renames it**, `H` moves it to another account.
-| quit | `q` (standalone) — **under the `deck` launcher `q` is disabled** so it can't orphan the deck; leave herdr with `Ctrl+b q` (detach, keeps sessions running), or `Ctrl+c` as a hard exit |
+
+`x` works on a ticket or project row too. It closes that row's session and nothing else:
+the ticket keeps its Linear status, stays on the deck, and shows `↻` so `Enter` resumes the
+same conversation. A session that is mid-turn, or running in another
+deck, asks for `y` first. **`X`** clears out the
+sessions you've left behind: after one `y`, it closes every session in this deck, ad-hoc
+ones included, with no new turn and no visit from you for 2 hours. One whose answer you
+haven't read (`◉`) gets 24 hours. It skips any that is on screen, working, running
+background tasks, asking something, out of usage or being moved, and looks again right
+before each close. One it can't read, such as an account without herdr's Claude hook
+outside Linux, is left for you to close with `x`. The conversation of a ticket no longer on your list loses its row, but
+stays on disk for `claude --resume`.
+
+A session whose ticket or project is finished closes by itself, wherever it was moved from.
+Finished while the deck is watching, it closes after 10 idle minutes; found finished later
+(the ticket has left the list, or the deck was restarted), after 2 hours untouched.
 
 **Icons / badges:**
 
@@ -319,6 +335,21 @@ deck would show — which account runs it, which deck's workspace holds it, its
 status and what it last did — without opening the deck. `rdeck --status` prints
 it for a remote box.
 
+Each live session's line in `ticketdeck sessions`, and the deck's status line
+for its row, shows what it costs in memory: claude plus every MCP server under
+it, counted as PSS so shared pages aren't double-counted. A summary line gives
+the total and what the machine has left. The deck's title warns when the box is
+tight: under 10% available, or swap three-quarters full with under 25%
+available. Linux only; elsewhere nothing is shown.
+
+`ticketdeck close-idle` lists the live sessions nobody has touched for two hours
+(`--idle 72h` to change it), biggest first, with what closing each would free.
+Add `--yes` to close them. Their conversations stay on disk, and ⏎ on the row
+resumes one. A session that is working, waiting on a prompt, out of usage, or
+still running subagents or background tasks never qualifies. One whose reply
+nobody has read yet waits 24 hours unless you pass `--your-turn`. Over ssh:
+`ssh zentail-workbench ~/.local/bin/ticketdeck close-idle`.
+
 `ticketdeck doctor` runs the deck's self-check and prints every result: each
 account's session registry against `claude agents --json`, whether live
 sessions' transcripts are where the deck looks and still parse, whether the
@@ -393,6 +424,7 @@ ticketdeck --demo --preview        # one styled frame, then exit
 ticketdeck --root <dir>            # override where new sessions launch
 ticketdeck --account <name>        # make ~/.claude-<name> this deck's own account (see "Multiple Claude subscriptions")
 ticketdeck sessions                # every account's headroom and every session, without the deck
+ticketdeck close-idle [--idle 2h] [--yes]   # list (or close) long-idle sessions to free memory
 TICKETDECK_AUTO_MOVE=off ticketdeck   # never move a session on its own
 TICKETDECK_CONTINUE_PROMPT='…'        # what a session moved off a spent account is told
 ```

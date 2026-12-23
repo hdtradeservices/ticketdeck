@@ -11,6 +11,7 @@ import (
 	"github.com/hdtradeservices/ticketdeck/internal/fleet"
 	"github.com/hdtradeservices/ticketdeck/internal/ledger"
 	"github.com/hdtradeservices/ticketdeck/internal/linear"
+	"github.com/hdtradeservices/ticketdeck/internal/memuse"
 	"github.com/hdtradeservices/ticketdeck/internal/route"
 	"github.com/hdtradeservices/ticketdeck/internal/session"
 )
@@ -124,6 +125,9 @@ func (m Model) describe(s fleet.Session) string {
 			parts = append(parts, dimStyle.Render(txt))
 		}
 	}
+	if s.Live && s.Mem > 0 {
+		parts = append(parts, dimStyle.Render("mem "+memuse.Human(s.Mem)))
+	}
 	if b := s.Activity.Burn; s.Live && b >= 0.01 {
 		txt := dollars(b) + " in 5h"
 		if total := m.spentBy()[s.Account]; total > b {
@@ -188,7 +192,8 @@ var helpText = []struct{ key, what string }{
 	{"M", "bring in sessions still running in the old per-account decks"},
 	{"n", "new ad-hoc session — name it, pick its account with tab"},
 	{"R", "rename an ad-hoc session (Other sessions rows)"},
-	{"x", "close an Other sessions row (an ad-hoc one drops off; its conversation stays on disk)"},
+	{"x", "close the session — a ticket or project stays on the deck, resumable with ⏎; an ad-hoc one drops off"},
+	{"X", "close every session untouched for 2h, 24h if unread (asks first)"},
 	{"C", "compact the session's conversation now, with an optional focus (it must be idle)"},
 	{"] [", "jump to the next / previous session waiting on you"},
 	{"", "Badges"},

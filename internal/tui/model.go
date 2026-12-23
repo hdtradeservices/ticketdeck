@@ -27,6 +27,7 @@ import (
 	"github.com/hdtradeservices/ticketdeck/internal/herd"
 	"github.com/hdtradeservices/ticketdeck/internal/ledger"
 	"github.com/hdtradeservices/ticketdeck/internal/linear"
+	"github.com/hdtradeservices/ticketdeck/internal/memuse"
 	"github.com/hdtradeservices/ticketdeck/internal/quota"
 	"github.com/hdtradeservices/ticketdeck/internal/route"
 	"github.com/hdtradeservices/ticketdeck/internal/session"
@@ -292,6 +293,7 @@ type Model struct {
 	sessions      map[string]session.Status   // ticket key → session status
 	statusSince   map[string]time.Time        // ticket key → when its current status was first seen
 	closeOnIdle   map[string]bool             // tickets that went Done off-deck, their session to close once idle
+	strayChecked  map[string]time.Time        // when each off-list ticket was last looked up (finished.go)
 	owners        map[string]account.Owner    // ticket key → which subscription runs its session
 	ownerCol      int                         // width of the account column (0 = one account, nothing to label)
 	otherSessions []session.SessionRef        // live sessions not tied to a visible ticket
@@ -337,6 +339,7 @@ type Model struct {
 	handoffCursor int                    // index into handoffCands
 	handoffLabel  string                 // what to call that session on screen
 	conflict      *conflict              // non-nil = a launch is held back because another deck runs the ticket
+	closing       *closePrompt           // non-nil = a close waits on y
 	fleet         fleet.Snapshot         // the last poll: every session, on every account, in every workspace
 	ledger        map[string]ledger.Entry
 	settings      settings
@@ -393,7 +396,7 @@ type demoFleeter interface {
 }
 
 func New(f Fetcher, root string, dry bool, backend Backend) Model {
-	m := Model{fetch: f, root: root, dry: dry, backend: backend, loading: true, inView: true, sessions: map[string]session.Status{}, statusSince: map[string]time.Time{}, closeOnIdle: map[string]bool{}, owners: map[string]account.Owner{}, collapsed: map[string]bool{}, projExpanded: map[string]bool{}, underHerdr: os.Getenv("HERDR_PANE_ID") != "", comments: map[string][]linear.Comment{}, commentsErr: map[string]error{}, commentsBusy: map[string]bool{}}
+	m := Model{fetch: f, root: root, dry: dry, backend: backend, loading: true, inView: true, sessions: map[string]session.Status{}, statusSince: map[string]time.Time{}, closeOnIdle: map[string]bool{}, strayChecked: map[string]time.Time{}, owners: map[string]account.Owner{}, collapsed: map[string]bool{}, projExpanded: map[string]bool{}, underHerdr: os.Getenv("HERDR_PANE_ID") != "", comments: map[string][]linear.Comment{}, commentsErr: map[string]error{}, commentsBusy: map[string]bool{}}
 	m.moving, m.telling, m.parked, m.adoptQueue = map[string]bool{}, map[string]bool{}, map[string]time.Time{}, map[string]bool{}
 	m.stepDone, m.stuckNoted, m.heldNoted, m.waited = map[string]time.Time{}, map[string]bool{}, map[string]string{}, map[string]string{}
 	m.socket = herd.OwnSocket()
@@ -594,6 +597,7 @@ const maxResumableOthers = 8
 // session finished a turn and when it was last on screen, and a finished turn
 // that has been on screen since is plain idle.
 func (m *Model) markSeen(snap *fleet.Snapshot, statuses map[string]session.Status, others []session.SessionRef, now time.Time) {
+	m.keepLive(snap.Sessions, now)
 	raw := map[string]session.Status{}
 	for i := range snap.Sessions {
 		s := &snap.Sessions[i]
@@ -603,6 +607,7 @@ func (m *Model) markSeen(snap *fleet.Snapshot, statuses map[string]session.Statu
 		raw[s.Key] = s.Status
 		if s.Focused {
 			m.seenAt[s.Key] = now
+			m.recordSeen(*s, now)
 		}
 		// herdr says "done" from the moment a turn finishes until something
 		// focuses the session through its API, so a new finished turn is the
@@ -629,6 +634,61 @@ func (m *Model) markSeen(snap *fleet.Snapshot, statuses map[string]session.Statu
 			}
 		}
 	}
+}
+
+// seenEvery is how precisely the ledger keeps the last time a session was on
+// screen. Every write rewrites a file all decks share.
+const seenEvery = 5 * time.Minute
+
+// keepLiveEvery renews a running session's ledger entry well inside the 30 days
+// after which the ledger drops an untouched one.
+const keepLiveEvery = 7 * 24 * time.Hour
+
+// keepLive stops the ledger forgetting sessions that still run: an ad-hoc one's
+// entry is all that says the deck started it. It runs before anything else in a
+// poll writes the ledger, since any write prunes.
+func (m *Model) keepLive(ss []fleet.Session, now time.Time) {
+	if m.demo {
+		return
+	}
+	var ids []string
+	for _, s := range ss {
+		if e, known := m.ledger[s.ID]; known && s.Live && now.Sub(e.Updated) >= keepLiveEvery {
+			ids = append(ids, s.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	if err := ledger.Renew(ids); err != nil {
+		debugLog.Printf("keep %d running sessions in the ledger: %v", len(ids), err)
+		return
+	}
+	m.ledger = ledger.Load()
+}
+
+// recordSeen remembers across restarts that a session was on screen.
+func (m *Model) recordSeen(s fleet.Session, now time.Time) {
+	e, known := m.ledger[s.ID]
+	if m.demo || s.ID == "" || now.Sub(e.Seen) < seenEvery {
+		return
+	}
+	// A claude started by hand stays out of the ledger: an entry would make the
+	// deck claim its pane.
+	if !known && s.Kind != ledger.Ticket && s.Kind != ledger.Project {
+		return
+	}
+	err := ledger.Update(s.ID, func(e *ledger.Entry) {
+		e.Seen = now
+		if e.Key == "" {
+			e.Key, e.Kind, e.Account, e.ConfigDir, e.Cwd = s.Key, s.Kind, s.Account, s.ConfigDir, s.Cwd
+		}
+	})
+	if err != nil {
+		debugLog.Printf("remember %s was on screen: %v", s.Key, err)
+		return
+	}
+	m.ledger = ledger.Load()
 }
 
 // derive turns a poll into what the rows render: each key's status as this
@@ -933,7 +993,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		prev := m.allIssues
 		m.rebuild(msg.issues)
 		m.queueFinishedCloses(prev, msg.issues)
-		return m, m.refreshStatuses()
+		return m, tea.Batch(m.refreshStatuses(), m.closeFinishedStrays(m.lastSync))
 
 	case projectsMsg:
 		if msg.err != nil {
@@ -1217,6 +1277,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.conflict != nil {
 			return m.updateConflict(msg)
 		}
+		if m.closing != nil {
+			return m.updateClosing(msg)
+		}
 		if m.openHintSpec != nil {
 			return m.updateOpenHint(msg)
 		}
@@ -1355,14 +1418,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Open an ad-hoc Claude session not tied to any ticket.
 			return m.openNewPrompt()
 		case "x":
-			// Close the highlighted "other session" (transcript persists), or
-			// forget a stopped one.
+			// Close the highlighted session (transcript persists), or forget a
+			// stopped ad-hoc one.
 			if s, ok := m.selectedSession(); ok {
 				if !s.Live() {
 					return m.forgetSession(s)
 				}
 				return m.closeSession(s)
 			}
+			if is, ok := m.selected(); ok {
+				return m.closeKeyed(is.Identifier)
+			}
+		case "X":
+			return m.closeStale(time.Now())
 		case "t":
 			// Triage the highlighted ticket in the background: start its session
 			// (unfocused) if needed and submit /triage, staying on the deck. On an
@@ -1889,17 +1957,25 @@ func (m Model) triageTicketNow(is linear.Issue) (tea.Model, tea.Cmd) {
 // closeSession stops an "other session" (fire-and-return); the transcript stays.
 // Closing it by hand also calls off any promise to carry it on.
 func (m Model) closeSession(s session.SessionRef) (tea.Model, tea.Cmd) {
+	if m.demo {
+		m.notice = "closing sessions needs a live backend"
+		return m, nil
+	}
+	if m.busy(s.Name) {
+		m.notice = s.Name + " is being moved or started — try again in a moment"
+		return m, nil
+	}
 	if s.SessionID != "" && m.ledger[s.SessionID].Carry != nil {
 		m.endPromise(s.SessionID)
 	}
 	m.notice = "closing " + s.Name + "…"
-	backend, demo := m.backend, m.demo
+	backend := m.backend
 	return m, func() tea.Msg {
 		out, err := backend.CloseSession(s)
 		// An ad-hoc session stays listed as stopped while the ledger remembers
 		// it, so one x would only dim the row. Closing it forgets it too. Read
 		// the kind from disk: another deck may have started it.
-		if err == nil && !demo && s.SessionID != "" && ledger.Load()[s.SessionID].Kind == ledger.Scratch {
+		if err == nil && s.SessionID != "" && ledger.Load()[s.SessionID].Kind == ledger.Scratch {
 			if ferr := forget(s.SessionID); ferr != nil {
 				debugLog.Printf("forgetting closed %s failed: %v", s.Name, ferr)
 			}
@@ -3322,6 +3398,11 @@ func (m Model) titleMeta() string {
 	if s, e := m.window(); s > 0 || e < len(m.rows) {
 		meta += "  ↕ more" // there is off-screen content
 	}
+	if !m.demo {
+		if mc, ok := memuse.RecentMachine(); ok && mc.Tight() {
+			meta += "  ⚠ " + memuse.Human(mc.Available) + " memory free · ticketdeck close-idle"
+		}
+	}
 	return meta
 }
 
@@ -4177,6 +4258,9 @@ func truncANSI(s string, width int) string {
 
 // helpLine is the key hints for the highlighted row, or the open menu's choices.
 func (m Model) helpLine() string {
+	if m.closing != nil {
+		return m.closingLine()
+	}
 	if m.statusMenu {
 		if p, ok := m.selectedProject(); ok {
 			name := truncCols(p.Name, 30)

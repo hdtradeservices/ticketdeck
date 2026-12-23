@@ -26,7 +26,14 @@ type world struct {
 
 func (w world) install(t *testing.T) {
 	t.Helper()
-	pl, pp, po, pr := listAgents, peers, ownSocket, registry
+	pl, pp, po, pr, pm := listAgents, peers, ownSocket, registry, memOf
+	memOf = func(pids []int) map[int]int64 {
+		out := map[int]int64{}
+		for _, p := range pids {
+			out[p] = int64(p) << 20 // a pid's tree "uses" pid MB
+		}
+		return out
+	}
 	listAgents = func(sock string) ([]herd.Agent, error) {
 		if err := w.errs[sock]; err != nil {
 			return nil, err
@@ -40,7 +47,7 @@ func (w world) install(t *testing.T) {
 	peers = func() []herd.Workspace { return w.peers }
 	ownSocket = func() string { return "/h/.config/herdr/herdr.sock" }
 	registry = func(dir string) []session.Proc { return w.procs[dir] }
-	t.Cleanup(func() { listAgents, peers, ownSocket, registry = pl, pp, po, pr })
+	t.Cleanup(func() { listAgents, peers, ownSocket, registry, memOf = pl, pp, po, pr, pm })
 }
 
 type accts struct {
@@ -188,6 +195,9 @@ func TestTheRegistryNamesAPanesAccount(t *testing.T) {
 	}
 	if s.Status != session.NeedsInput || s.WaitingFor != "permission" {
 		t.Errorf("status = %v (%q): Claude's own 'waiting' outranks herdr's idle", s.Status, s.WaitingFor)
+	}
+	if s.Mem != 42<<20 {
+		t.Errorf("mem = %d, want the reading for pid 42's tree", s.Mem)
 	}
 }
 
@@ -564,5 +574,59 @@ func TestAnUnnamedPaneOfNoKnownSessionKeepsItsLabel(t *testing.T) {
 	s := best(t, Poll(input(a, "ZEN-9")), "ZEN-9")
 	if s.Unnamed || !s.Home {
 		t.Errorf("ZEN-9 = %+v, want it read by its label and not flagged", s)
+	}
+}
+
+// What the deck can't be sure is idle, it doesn't offer to close.
+func TestLeftIdleSkipsWhatItCannotRead(t *testing.T) {
+	a := setup(t, "matt")
+	start := time.Now().Add(-5 * time.Hour)
+	proc := func(key, pane string, pid int) session.Proc {
+		return session.Proc{PID: pid, SessionID: session.DeterministicID(key), ConfigDir: a.dir("matt"), ProcStart: start,
+			HerdrSocket: "/h/.config/herdr/herdr.sock", HerdrPane: pane}
+	}
+	world{
+		agents: map[string][]herd.Agent{"": {
+			{Name: "ZEN-1", PaneID: "w1:p1", AgentStatus: "idle"},
+			{Name: "ZEN-2", PaneID: "w1:p2", AgentStatus: "unknown"},
+			{Name: "ZEN-3", PaneID: "w1:p3", AgentStatus: "idle"}, // no process known
+		}},
+		procs: map[string][]session.Proc{a.dir("matt"): {proc("ZEN-1", "w1:p1", 1), proc("ZEN-2", "w1:p2", 2)}},
+	}.install(t)
+	got := Poll(input(a, "ZEN-1", "ZEN-2", "ZEN-3")).LeftIdle(nil, time.Hour, time.Hour, time.Now())
+	if len(got) != 1 || got[0].Key != "ZEN-1" {
+		t.Fatalf("left idle = %+v, want only ZEN-1", got)
+	}
+}
+
+func TestStillIdleSeesATurnSinceThePoll(t *testing.T) {
+	old := activityAt
+	t.Cleanup(func() { activityAt = old })
+	at := time.Now().Add(-5 * time.Hour)
+	var now session.Activity
+	activityAt = func(string, time.Time) session.Activity { return now }
+	s := Session{ID: "a", Activity: session.Activity{Path: "/t.jsonl", Tail: session.Tail{UpdatedAt: at}}}
+	now = s.Activity
+	if !s.StillIdle() {
+		t.Error("nothing changed: still idle")
+	}
+	now.InFlight.Tasks = 1
+	if s.StillIdle() {
+		t.Error("a background command is running")
+	}
+	now.InFlight.Tasks, now.Tail.UpdatedAt = 0, time.Now()
+	if s.StillIdle() {
+		t.Error("it answered since the poll")
+	}
+}
+
+func TestLeftIdleSkipsAForgottenSessionRunByHand(t *testing.T) {
+	at := time.Now().Add(-5 * time.Hour)
+	s := Session{ID: "a", Key: "notes", Kind: ledger.Scratch, Live: true, PaneID: "w1:p1", Status: session.Idle, ProcStart: at, LastActive: at}
+	for forgotten, want := range map[bool]int{false: 1, true: 0} {
+		led := map[string]ledger.Entry{"a": {Key: "notes", Kind: ledger.Scratch, Forgotten: forgotten}}
+		if got := (Snapshot{Sessions: []Session{s}}).LeftIdle(led, time.Hour, time.Hour, time.Now()); len(got) != want {
+			t.Errorf("forgotten=%v: picked %d, want %d", forgotten, len(got), want)
+		}
 	}
 }

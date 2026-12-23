@@ -103,6 +103,7 @@ func (fakeBackend) CloseSession(session.SessionRef) (string, error) { return "",
 
 func (fakeBackend) Send(name, text string) (string, error)        { return "", nil }
 func (fakeBackend) Prompt(name, text string) (string, error)      { return "", nil }
+func (fakeBackend) CloseIdle(session.SessionRef) (bool, error)    { return true, nil }
 func (fakeBackend) CloseByName(name string) (string, error)       { return "", nil }
 func (fakeBackend) Triage(session.Ticket, string) (string, error) { return "", nil }
 
@@ -461,9 +462,11 @@ func TestStatusChangeCanceledAndNoWriter(t *testing.T) {
 type recBackend struct {
 	fakeBackend
 	closed       string
-	sent         string // "name:text"
+	closedAll    []string // every CloseSession, in order
+	sent         string   // "name:text"
 	closedByName string
-	triaged      string // ticket key
+	inUse        map[string]bool // sessions CloseIdle finds back in use
+	triaged      string          // ticket key
 	moves        []Move
 	moveErr      error    // what Move returns
 	keys         []string // "name:keys"
@@ -501,7 +504,16 @@ func (r *recBackend) Triage(t session.Ticket, cwd string) (string, error) {
 
 func (r *recBackend) CloseSession(ref session.SessionRef) (string, error) {
 	r.closed = ref.Name
+	r.closedAll = append(r.closedAll, ref.Name)
 	return "", nil
+}
+
+func (r *recBackend) CloseIdle(ref session.SessionRef) (bool, error) {
+	if r.inUse[ref.Name] {
+		return false, nil
+	}
+	_, err := r.CloseSession(ref)
+	return true, err
 }
 
 func (r *recBackend) Send(name, text string) (string, error) {

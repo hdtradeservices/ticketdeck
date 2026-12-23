@@ -149,3 +149,30 @@ func TestXRefusesMidMoveAndInDemo(t *testing.T) {
 		t.Fatalf("closed %v, want nothing", rec.closedAll)
 	}
 }
+
+func TestXAsksBeforeClosingWhatItCannotVouchFor(t *testing.T) {
+	m, rec := threeAccounts(t)
+	base := idleFor("ZEN-9", session.Idle, time.Now().Add(-time.Hour))
+	unsure, agents, peer := base, base, base
+	unsure.Unsure = true
+	agents.Status, agents.Activity.InFlight.Agents = session.Errored, 1
+	peer.Home, peer.Socket, peer.Workspace = false, "/tmp/other.sock", "support"
+	for name, s := range map[string]fleet.Session{"unsure": unsure, "agents": agents, "peer": peer} {
+		m, _ = poll(t, m, s)
+		next, cmd := m.Update(runes("x"))
+		drainCmd(cmd)
+		if next.(Model).closing == nil || len(rec.closedAll) != 0 {
+			t.Errorf("%s: closed %v without asking", name, rec.closedAll)
+		}
+	}
+}
+
+func TestDryLaunchClosesNothingByItself(t *testing.T) {
+	m, _ := threeAccounts(t)
+	m.allIssues = withState("ZEN-9", "Done", "completed")
+	m.fleet = fleet.Snapshot{Sessions: []fleet.Session{idleFor("ZEN-9", session.Idle, time.Now().Add(-3*time.Hour))}}
+	m.dry = true
+	if m.closeFinishedStrays(time.Now()) != nil {
+		t.Fatal("a dry run must not close sessions")
+	}
+}

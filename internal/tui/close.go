@@ -43,8 +43,19 @@ func (m Model) closeKeyed(key string) (tea.Model, tea.Cmd) {
 		m.notice = label + " runs in a terminal outside herdr — close it there"
 		return m, nil
 	}
-	if busy(s.Status) {
-		m.closing = &closePrompt{sessions: []fleet.Session{s}, what: label + " is " + busyWord(s.Status)}
+	why := ""
+	switch {
+	case busy(s.Status):
+		why = busyWord(s.Status)
+	case s.Activity.InFlight.Any():
+		why = busyWord(session.Background)
+	case s.Unsure:
+		why = "in a state herdr can't read"
+	case !s.Home:
+		why = "running in " + firstNonEmpty(s.Workspace, "another deck")
+	}
+	if why != "" {
+		m.closing = &closePrompt{sessions: []fleet.Session{s}, what: label + " is " + why}
 		return m, nil
 	}
 	return m.closeNow([]fleet.Session{s}, false)
@@ -171,10 +182,10 @@ func (m Model) closeNow(ss []fleet.Session, idleOnly bool) (tea.Model, tea.Cmd) 
 	return m, func() tea.Msg {
 		var failed, outs []string
 		closed := 0
-		for _, r := range refs {
+		for i, r := range refs {
 			ok, out, err := true, "", error(nil)
 			if idleOnly {
-				ok, err = backend.CloseIdle(r)
+				ok, err = closeIdle(backend, ss[i])
 			} else {
 				out, err = backend.CloseSession(r)
 			}
@@ -198,6 +209,15 @@ func (m Model) closeNow(ss []fleet.Session, idleOnly bool) (tea.Model, tea.Cmd) 
 		}
 		return detachedDoneMsg{action: "closed " + name}
 	}
+}
+
+// closeIdle closes a session picked for being idle, unless it has been used
+// since the poll that said so.
+func closeIdle(b Backend, s fleet.Session) (bool, error) {
+	if !s.StillIdle() {
+		return false, nil
+	}
+	return b.CloseIdle(s.Ref())
 }
 
 // closingLine is the footer while a close waits on its y.

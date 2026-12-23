@@ -106,7 +106,8 @@ the deck, running or stopped), **`R` renames it**, `H` moves it to another accou
 
 `x` works on a ticket or project row too. It closes that row's session and nothing else:
 the ticket keeps its Linear status, stays on the deck, and shows `↻` so `Enter` resumes the
-same conversation. A session that is mid-turn asks for `y` first. **`X`** clears out the
+same conversation. A session that is mid-turn, or running in another
+deck, asks for `y` first. **`X`** clears out the
 sessions you've left behind: after one `y`, it closes every session in this deck, ad-hoc
 ones included, with no new turn and no visit from you for 2 hours. One whose answer you
 haven't read (`◉`) gets 24 hours. It skips any that is on screen, working, running

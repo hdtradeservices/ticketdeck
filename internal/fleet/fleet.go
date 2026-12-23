@@ -471,12 +471,28 @@ func (s Snapshot) LeftIdle(led map[string]ledger.Entry, read, unread time.Durati
 	var out []Session
 	for _, x := range s.Sessions {
 		e, known := led[x.ID]
-		known = known || x.Kind == ledger.Ticket || x.Kind == ledger.Project
+		known = known && !e.Forgotten || x.Kind == ledger.Ticket || x.Kind == ledger.Project
 		if known && !x.Unnamed && e.Carry == nil && x.LeftIdle(read, unread, now) {
 			out = append(out, x)
 		}
 	}
 	return out
+}
+
+// StillIdle reads the transcript again and reports whether the session has had
+// no turn since the poll and has nothing running. herdr shows a session that
+// answered in between as stopped, just as it was before.
+func (s Session) StillIdle() bool {
+	if s.ID == "" {
+		return true
+	}
+	var a session.Activity
+	if s.Activity.Path != "" {
+		a = activityAt(s.Activity.Path, s.ProcStart)
+	} else {
+		a = activityOf(s.ConfigDir, s.ID, s.Cwd, s.ProcStart)
+	}
+	return !a.InFlight.Any() && !a.Tail.LastTurn().After(s.Activity.Tail.LastTurn())
 }
 
 // Ref addresses the session for a backend call.

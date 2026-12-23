@@ -10,7 +10,6 @@ import (
 	"github.com/hdtradeservices/ticketdeck/internal/fleet"
 	"github.com/hdtradeservices/ticketdeck/internal/ledger"
 	"github.com/hdtradeservices/ticketdeck/internal/linear"
-	"github.com/hdtradeservices/ticketdeck/internal/session"
 )
 
 // finishedLookup is the optional ability to look up one ticket or project, on
@@ -38,6 +37,9 @@ func overTicket(is linear.Issue) bool {
 // Nobody saw the move here, and the session may have been opened again on
 // purpose since, so it waits fleet.IdleAfter rather than finishedIdleGrace.
 func (m Model) closeFinishedStrays(now time.Time) tea.Cmd {
+	if m.dry {
+		return nil
+	}
 	over := map[string]bool{} // every key the deck lists → whether it is over
 	for _, is := range m.allIssues {
 		over[is.Identifier] = overTicket(is)
@@ -56,11 +58,11 @@ func (m Model) closeFinishedStrays(now time.Time) tea.Cmd {
 		if s.Kind != ledger.Ticket && s.Kind != ledger.Project {
 			continue
 		}
-		ref, label := s.Ref(), m.label(s.Key)
+		key, label := s.Key, m.label(s.Key)
 		done, listed := over[s.Key]
 		if listed {
 			if done {
-				cmds = append(cmds, func() tea.Msg { return closeFinished(backend, ref, label) })
+				cmds = append(cmds, func() tea.Msg { return closeFinished(backend, s, label) })
 			}
 			continue
 		}
@@ -69,14 +71,14 @@ func (m Model) closeFinishedStrays(now time.Time) tea.Cmd {
 		}
 		m.strayChecked[s.Key] = now
 		cmds = append(cmds, func() tea.Msg {
-			done, err := lookUpFinished(look, ref.Name)
+			done, err := lookUpFinished(look, key)
 			if err != nil {
-				debugLog.Printf("look up %s to close its session: %v", ref.Name, err)
+				debugLog.Printf("look up %s to close its session: %v", key, err)
 			}
 			if err != nil || !done {
 				return nil
 			}
-			return closeFinished(backend, ref, label)
+			return closeFinished(backend, s, label)
 		})
 	}
 	return tea.Batch(cmds...)
@@ -92,8 +94,8 @@ func lookUpFinished(look finishedLookup, key string) (bool, error) {
 	return err == nil && overTicket(is), err
 }
 
-func closeFinished(b Backend, ref session.SessionRef, label string) tea.Msg {
-	closed, err := b.CloseIdle(ref)
+func closeFinished(b Backend, s fleet.Session, label string) tea.Msg {
+	closed, err := closeIdle(b, s)
 	if err == nil && !closed {
 		return nil
 	}

@@ -598,3 +598,35 @@ func TestLeftIdleSkipsWhatItCannotRead(t *testing.T) {
 		t.Fatalf("left idle = %+v, want only ZEN-1", got)
 	}
 }
+
+func TestStillIdleSeesATurnSinceThePoll(t *testing.T) {
+	old := activityAt
+	t.Cleanup(func() { activityAt = old })
+	at := time.Now().Add(-5 * time.Hour)
+	var now session.Activity
+	activityAt = func(string, time.Time) session.Activity { return now }
+	s := Session{ID: "a", Activity: session.Activity{Path: "/t.jsonl", Tail: session.Tail{UpdatedAt: at}}}
+	now = s.Activity
+	if !s.StillIdle() {
+		t.Error("nothing changed: still idle")
+	}
+	now.InFlight.Tasks = 1
+	if s.StillIdle() {
+		t.Error("a background command is running")
+	}
+	now.InFlight.Tasks, now.Tail.UpdatedAt = 0, time.Now()
+	if s.StillIdle() {
+		t.Error("it answered since the poll")
+	}
+}
+
+func TestLeftIdleSkipsAForgottenSessionRunByHand(t *testing.T) {
+	at := time.Now().Add(-5 * time.Hour)
+	s := Session{ID: "a", Key: "notes", Kind: ledger.Scratch, Live: true, PaneID: "w1:p1", Status: session.Idle, ProcStart: at, LastActive: at}
+	for forgotten, want := range map[bool]int{false: 1, true: 0} {
+		led := map[string]ledger.Entry{"a": {Key: "notes", Kind: ledger.Scratch, Forgotten: forgotten}}
+		if got := (Snapshot{Sessions: []Session{s}}).LeftIdle(led, time.Hour, time.Hour, time.Now()); len(got) != want {
+			t.Errorf("forgotten=%v: picked %d, want %d", forgotten, len(got), want)
+		}
+	}
+}

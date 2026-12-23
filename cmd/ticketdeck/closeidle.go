@@ -88,7 +88,10 @@ func runCloseIdle(w io.Writer, args []string) error {
 	closed, failed := 0, 0
 	freed = 0
 	for _, s := range pick {
-		ok, err := herd.CloseIfIdle(s.Ref())
+		ok, err := s.StillIdle(), error(nil)
+		if ok {
+			ok, err = herd.CloseIfIdle(s.Ref())
+		}
 		if ok {
 			err = herd.WaitExit(s.PID)
 		}

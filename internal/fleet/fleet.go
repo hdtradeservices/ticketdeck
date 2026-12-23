@@ -266,6 +266,12 @@ func Poll(in Input) Snapshot {
 			if !ok && a.SessionID() != "" {
 				p, ok = byID[a.SessionID()]
 			}
+			if !ok && a.SessionID() == "" {
+				// No hook, and no pane in the process's environment (macOS): the
+				// name still says which session it is.
+				p, ok = byID[idForKey(a.Name, ledgerByKey)]
+				ok = ok && p.HerdrPane == ""
+			}
 			if ok {
 				seenProc[p.PID] = true
 				s.ID, s.ConfigDir, s.PID, s.ProcStart = p.SessionID, p.ConfigDir, p.PID, p.ProcStart

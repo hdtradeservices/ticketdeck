@@ -89,6 +89,9 @@ func runCloseIdle(w io.Writer, args []string) error {
 	freed = 0
 	for _, s := range pick {
 		ok, err := herd.CloseIfIdle(s.Ref())
+		if ok {
+			err = herd.WaitExit(s.PID)
+		}
 		switch {
 		case err != nil:
 			fmt.Fprintf(w, "%s: %v\n", s.Key, err)

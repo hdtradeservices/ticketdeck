@@ -576,3 +576,21 @@ func TestAnUnnamedPaneOfNoKnownSessionKeepsItsLabel(t *testing.T) {
 		t.Errorf("ZEN-9 = %+v, want it read by its label and not flagged", s)
 	}
 }
+
+// Without herdr's hook or a pane id in the process's environment (macOS), the
+// agent's name still ties the pane to its process, start time included.
+func TestAPaneFindsItsProcessByName(t *testing.T) {
+	a := setup(t, "matt")
+	id := session.DeterministicID("ZEN-1")
+	start := time.Now().Add(-5 * time.Hour)
+	proc := session.Proc{PID: 7, SessionID: id, ConfigDir: a.dir("matt"), ProcStart: start}
+	w := world{
+		agents: map[string][]herd.Agent{"": {{Name: "ZEN-1", PaneID: "w1:p1", AgentStatus: "idle"}}},
+		procs:  map[string][]session.Proc{a.dir("matt"): {proc}},
+	}
+	w.install(t)
+	s := best(t, Poll(input(a, "ZEN-1")), "ZEN-1")
+	if s.PID != 7 || !s.ProcStart.Equal(start) || s.PaneID != "w1:p1" {
+		t.Fatalf("ZEN-1 = %+v, want process 7 in w1:p1", s)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -606,38 +607,51 @@ func TestParseAgentsMarksAPaneWithoutAName(t *testing.T) {
 	}
 }
 
-// closeScript is a herdr whose close moves focus to w1:p2, as closing a tab
-// does. The user is at w1:p1.
+// closeScript is a herdr whose close moves focus to w1:t2, as closing a tab
+// does. The user is in a shell at w1:t1, which `agent list` doesn't show.
 const closeScript = `
 log=%[1]s
+f1=true; f2=false
+[ "$(grep -v list "$log" 2>/dev/null | tail -1 | cut -c1-10)" = "pane close" ] && { f1=false; f2=true; }
 case "$1 $2" in
 "agent list")
-  one=true; two=false
-  grep -q "pane close" "$log" 2>/dev/null && { one=false; two=true; }
   echo '{"result":{"agents":[
-    {"name":"zen-1","pane_id":"w1:p1","agent_status":"working","focused":'$one'},
-    {"name":"zen-2","pane_id":"w1:p2","agent_status":"working","focused":'$two'},
-    {"name":"zen-3","pane_id":"w1:p3","agent_status":"idle","focused":false,"agent_session":{"value":"s3"}},
-    {"name":"deck","pane_id":"w1:p9","agent_status":"unknown","focused":false}]}}' ;;
+    {"name":"zen-2","pane_id":"w1:p2","agent_status":"working","focused":'$f2'},
+    {"name":"zen-3","pane_id":"w1:p3","agent_status":"idle","agent_session":{"value":"s3"}},
+    {"name":"zen-4","pane_id":"w1:p4","agent_status":"unknown"},
+    {"name":"zen-5","pane_id":"w1:p5","agent_status":"idle","focused":true},
+    {"name":"deck","pane_id":"w1:p9","agent_status":"unknown"}]}}' ;;
+"pane list")
+  echo '{"result":{"panes":[
+    {"pane_id":"w1:p1","tab_id":"w1:t1","focused":'$f1'},
+    {"pane_id":"w1:p2","tab_id":"w1:t2","focused":'$f2'}]}}' ;;
 *) echo "$@" >> "$log" ;;
 esac
 `
 
 func TestCloseIfIdleClosesAndGivesFocusBack(t *testing.T) {
 	log := fakeHerdrScript(t, closeScript)
-	ok, err := CloseIfIdle(session.SessionRef{Name: "ZEN-3", Ref: "w1:p3", SessionID: "s3"})
-	if err != nil || !ok {
-		t.Fatalf("closed = %v, %v", ok, err)
+	var wg sync.WaitGroup
+	for _, ref := range []session.SessionRef{{Ref: "w1:p3", SessionID: "s3"}, {Ref: "w1:p4"}} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if ok, err := CloseIfIdle(ref); err != nil || !ok {
+				t.Errorf("%s: closed = %v, %v", ref.Ref, ok, err)
+			}
+		}()
 	}
-	if got, want := log(), "pane close w1:p3\nagent focus w1:p1"; got != want {
-		t.Errorf("ran %q, want %q", got, want)
+	wg.Wait()
+	lines := strings.Split(log(), "\n")
+	if len(lines) != 4 || lines[1] != "tab focus w1:t1" || lines[3] != "tab focus w1:t1" {
+		t.Errorf("ran %q, want each close followed by focus back on w1:t1", lines)
 	}
 }
 
 func TestCloseIfIdleLeavesASessionInUse(t *testing.T) {
 	log := fakeHerdrScript(t, closeScript)
 	for _, ref := range []session.SessionRef{
-		{Ref: "w1:p1"}, {Ref: "w1:p2"}, // on screen; working
+		{Ref: "w1:p2"}, {Ref: "w1:p5"}, // working; on screen
 		{Ref: "w1:p3", SessionID: "other"}, // the pane runs something else now
 		{Ref: "w1:p7"}, {},                 // gone
 	} {

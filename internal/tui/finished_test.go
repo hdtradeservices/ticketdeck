@@ -122,3 +122,14 @@ func TestASessionOnScreenIsRemembered(t *testing.T) {
 		t.Fatalf("ledger entry = %+v, want ZEN-9 seen just now", e)
 	}
 }
+
+func TestALiveSessionStaysInTheLedger(t *testing.T) {
+	m, _ := threeAccounts(t)
+	s := idleFor("notes", session.Idle, time.Now().Add(-20*24*time.Hour))
+	s.Kind = ledger.Scratch
+	m.ledger = map[string]ledger.Entry{s.ID: {SessionID: s.ID, Key: "notes", Updated: time.Now().Add(-20 * 24 * time.Hour)}}
+	poll(t, m, s)
+	if e, ok := ledger.Load()[s.ID]; !ok || time.Since(e.Updated) > time.Minute {
+		t.Fatalf("entry = %+v, %v; want it renewed", e, ok)
+	}
+}

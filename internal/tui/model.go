@@ -603,6 +603,7 @@ func (m *Model) markSeen(snap *fleet.Snapshot, statuses map[string]session.Statu
 		if !s.Live || !s.Home {
 			continue
 		}
+		m.keepLive(*s, now)
 		raw[s.Key] = s.Status
 		if s.Focused {
 			m.seenAt[s.Key] = now
@@ -638,6 +639,24 @@ func (m *Model) markSeen(snap *fleet.Snapshot, statuses map[string]session.Statu
 // seenEvery is how precisely the ledger keeps the last time a session was on
 // screen. Every write rewrites a file all decks share.
 const seenEvery = 5 * time.Minute
+
+// keepLiveEvery renews a running session's ledger entry well inside the 30 days
+// after which the ledger drops an untouched one.
+const keepLiveEvery = 7 * 24 * time.Hour
+
+// keepLive stops the ledger forgetting an ad-hoc session that still runs: its
+// entry is all that says the deck started it.
+func (m *Model) keepLive(s fleet.Session, now time.Time) {
+	e, known := m.ledger[s.ID]
+	if m.demo || !known || now.Sub(e.Updated) < keepLiveEvery {
+		return
+	}
+	if err := ledger.Update(s.ID, func(*ledger.Entry) {}); err != nil {
+		debugLog.Printf("keep %s in the ledger: %v", s.Key, err)
+		return
+	}
+	m.ledger = ledger.Load()
+}
 
 // recordSeen remembers across restarts that a session was on screen.
 func (m *Model) recordSeen(s fleet.Session, now time.Time) {
